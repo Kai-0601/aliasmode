@@ -258,14 +258,17 @@ export function providerNameForKind(name: string, from: AgentProviderKind, to: A
 export const HISTORY_WIDTH_KEY = "aliasmode.agent.historyWidth";
 export const HISTORY_WIDTH = { min: 200, max: 480, initial: 252, step: 16 } as const;
 
-/** The widest the chat list may be: 480px, and never more than half the window. */
-export function historyWidthMax(viewport: number): number {
-  return Math.max(HISTORY_WIDTH.min, Math.min(HISTORY_WIDTH.max, Math.floor(viewport / 2)));
+/**
+ * The widest the chat list may be: 480px, and never more than half of the agent page. The page,
+ * not the window: the app sidebar and the page margins already take part of the window.
+ */
+export function historyWidthMax(container: number): number {
+  return Math.max(HISTORY_WIDTH.min, Math.min(HISTORY_WIDTH.max, Math.floor(container / 2)));
 }
 
-export function clampHistoryWidth(width: number, viewport: number): number {
+export function clampHistoryWidth(width: number, container: number): number {
   if (!Number.isFinite(width)) width = HISTORY_WIDTH.initial;
-  return Math.round(Math.min(historyWidthMax(viewport), Math.max(HISTORY_WIDTH.min, width)));
+  return Math.round(Math.min(historyWidthMax(container), Math.max(HISTORY_WIDTH.min, width)));
 }
 
 /** A stored width; anything missing or out of range falls back to the default. */
@@ -274,14 +277,19 @@ export function parseHistoryWidth(stored: string | null): number {
   return width >= HISTORY_WIDTH.min && width <= HISTORY_WIDTH.max ? width : HISTORY_WIDTH.initial;
 }
 
-/** The width after a key on the separator, or null for a key it does not handle. */
-export function historyWidthForKey(key: string, width: number, viewport: number): number | null {
-  switch (key) {
-    case "ArrowLeft": return clampHistoryWidth(width - HISTORY_WIDTH.step, viewport);
-    case "ArrowRight": return clampHistoryWidth(width + HISTORY_WIDTH.step, viewport);
+/**
+ * The width after a key on the separator, or null for a key it does not handle. Alt, Ctrl and
+ * Meta combinations belong to the browser (Alt+Left goes back, Ctrl+Home scrolls).
+ */
+export function historyWidthForKey(event: { key: string; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean },
+  width: number, container: number): number | null {
+  if (event.altKey || event.ctrlKey || event.metaKey) return null;
+  switch (event.key) {
+    case "ArrowLeft": return clampHistoryWidth(width - HISTORY_WIDTH.step, container);
+    case "ArrowRight": return clampHistoryWidth(width + HISTORY_WIDTH.step, container);
     case "Home": return HISTORY_WIDTH.min;
-    case "End": return historyWidthMax(viewport);
-    case "Enter": return clampHistoryWidth(HISTORY_WIDTH.initial, viewport);
+    case "End": return historyWidthMax(container);
+    case "Enter": return clampHistoryWidth(HISTORY_WIDTH.initial, container);
     default: return null;
   }
 }
@@ -571,7 +579,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const agent = useAgentController(active || panelOpen);
   const launcherRef = useRef<HTMLButtonElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
-  const history = useHistoryWidth();
+  const history = useHistoryWidth(pageRef, active);
 
   useEffect(() => {
     // A remount (account change) must not send the same prompt, and bill it, again.
@@ -636,17 +644,21 @@ function readHistoryWidth(): number {
 }
 
 /**
- * The chat list width the user chose, narrowed to fit the window. The choice itself is kept, so
- * the list grows back when the window does. Only a change of the limit re-renders the page.
+ * The chat list width the user chose, narrowed to fit the agent page. The choice itself is kept,
+ * so the list grows back when the page does. Only a change of the limit re-renders the page.
  */
-function useHistoryWidth() {
+function useHistoryWidth(pageRef: { current: HTMLDivElement | null }, active: boolean) {
   const [preferred, setPreferred] = useState(readHistoryWidth);
-  const [max, setMax] = useState(() => historyWidthMax(window.innerWidth));
-  useEffect(() => {
-    const onResize = () => setMax(historyWidthMax(window.innerWidth));
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+  const [max, setMax] = useState<number>(HISTORY_WIDTH.max);
+  // The page also narrows when the app sidebar expands, which no window resize reports.
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    if (!active || !page) return;
+    setMax(historyWidthMax(page.getBoundingClientRect().width));
+    const observer = new ResizeObserver(() => setMax(historyWidthMax(page.getBoundingClientRect().width)));
+    observer.observe(page);
+    return () => observer.disconnect();
+  }, [active, pageRef]);
   return {
     width: Math.min(max, preferred),
     max,
@@ -667,12 +679,14 @@ function HistoryResizer({ width, max, pageRef, onChange }: {
   const { t } = useTranslation();
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     const page = pageRef.current;
-    if (event.button !== 0 || !page) return;
+    // A second finger or a pen's barrel button must not start another drag.
+    if (!event.isPrimary || event.button !== 0 || !page) return;
     // No text selection starts under the pointer, and the captured pointer never reaches the chat.
     event.preventDefault();
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
     const startX = event.clientX;
+    const container = page.getBoundingClientRect().width;
     let next = width;
     let frame = 0;
     const paint = () => {
@@ -683,7 +697,7 @@ function HistoryResizer({ width, max, pageRef, onChange }: {
     // Moves write the CSS variable straight to the page, at most once a frame, instead of
     // rendering the chat on every pointermove; React gets the width once the drag ends.
     const move = (moved: globalThis.PointerEvent) => {
-      next = clampHistoryWidth(width + moved.clientX - startX, window.innerWidth);
+      next = clampHistoryWidth(width + moved.clientX - startX, container);
       frame ||= requestAnimationFrame(paint);
     };
     const end = () => {
@@ -704,8 +718,9 @@ function HistoryResizer({ width, max, pageRef, onChange }: {
     onPointerDown={onPointerDown}
     onDoubleClick={() => onChange(HISTORY_WIDTH.initial)}
     onKeyDown={(event) => {
-      const next = historyWidthForKey(event.key, width, window.innerWidth);
-      if (next === null) return;
+      const page = pageRef.current;
+      const next = page && historyWidthForKey(event, width, page.getBoundingClientRect().width);
+      if (!next) return;
       event.preventDefault();
       onChange(next);
     }} />;
@@ -896,7 +911,7 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
             <span className="agent-notice-icon"><Glyph name="alert" /></span>
             <div className="agent-notice-body">
               <strong>{t("The agent stopped with an error.")}</strong>
-              {conversation.error && <p>{conversation.error}</p>}
+              {conversation.error && <p>{agentErrorText(conversation.error, t)}</p>}
               <div className="agent-notice-actions"><button type="button" className="btn sm" disabled={busy} onClick={agent.resume}>{t("Try again")}</button></div>
             </div>
           </div>}
@@ -920,7 +935,7 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
     <div className="agent-dock">
       {away && !empty && <button type="button" className="agent-jump" aria-label={t("Jump to latest")} title={t("Jump to latest")}
         onClick={() => { stick.current = true; toBottom(true); }}><Glyph name="arrowDown" /></button>}
-      {agent.error && <div className="agent-error" role="alert"><Glyph name="alert" className="sm" />{agent.error}</div>}
+      {agent.error && <div className="agent-error" role="alert"><Glyph name="alert" className="sm" />{agentErrorText(agent.error, t)}</div>}
       <form className="agent-composer" onSubmit={(event) => { event.preventDefault(); send(); }}
         onMouseDown={(event) => { if (event.target === event.currentTarget) { event.preventDefault(); composerRef.current?.focus(); } }}>
         {agent.images.length > 0 && <ul className="agent-attachments">
@@ -1036,19 +1051,50 @@ function ModelMenu({ settings, open, up, onToggle, onChange, onSaved }: {
 }
 
 /**
- * Errors the settings and provider routes return. Listed so the locale files can carry them;
- * any other message (a model server's own error, for one) shows as it comes.
+ * Errors the agent backend returns, exactly as it sends them (the shared provider contract).
+ * Listed so the locale files can carry them; any other message shows as it comes.
  */
-const SETTINGS_ERRORS = [
+export const SETTINGS_ERRORS = [
   "Choose a model source", "Unknown provider", "Choose a provider first", "Choose a provider kind",
   "Enter a provider name of 1 to 40 characters", "Enter the model name", "At most 20 providers are allowed",
   "Enter an HTTP(S) model server URL without credentials, query or fragment",
   "Enter or clear the API key when changing the server origin", "Keep API keys in the API key field only",
+  "Enter the API key", "Built-in providers use their official server. Choose Custom for another URL",
+  "Invalid API key", "Invalid speech model", "Provider response contained private credentials",
+  "Your model server did not answer", "Your model server has no speech-to-text endpoint",
+  "Your model server sent no answer", "Your model server sent no transcript",
+  "For voice input, switch to OpenAI or a custom provider with an audio transcription endpoint",
 ];
 
+/** A backend error in the UI language. The provider's own detail after "answered 429: " stays as sent. */
+export function agentErrorText(message: string, t: Translate): string {
+  if (SETTINGS_ERRORS.includes(message)) return t(message);
+  const answered = /^Your model server answered (\d{3})(?:: ([\s\S]+))?$/.exec(message);
+  if (!answered) return message;
+  const [, status, detail] = answered;
+  return detail ? t("Your model server answered {status}: {detail}", { status: status!, detail }) : t("Your model server answered {status}", { status: status! });
+}
+
 function settingsError(failure: unknown, t: Translate): string {
-  const message = failure instanceof Error ? failure.message : String(failure);
-  return SETTINGS_ERRORS.includes(message) ? t(message) : message;
+  return agentErrorText(failure instanceof Error ? failure.message : String(failure), t);
+}
+
+/** What the model menu shows as picked: the provider in use, or AliasMode AI. */
+export function settingsChoice(settings: AgentSettingsView): string {
+  return (settings.source === "own" && settings.activeProviderId) || "aliasmode";
+}
+
+/** Name, model and, for a custom server, the URL: what saving and removing the key both need. */
+export function providerFieldsReady(draft: { kind: AgentProviderKind; name: string; model: string; baseUrl: string }): boolean {
+  return !!draft.name.trim() && !!draft.model.trim() && (draft.kind !== "custom" || !!draft.baseUrl.trim());
+}
+
+/**
+ * Built-in kinds always keep a key. A saved key only counts for the kind it was saved with:
+ * another kind is another official server, which the backend never sends the old key to.
+ */
+export function providerKeyRequired(kind: AgentProviderKind, apiKey: string, saved: Pick<AgentProviderView, "kind" | "hasKey"> | null): boolean {
+  return kind !== "custom" && !apiKey.trim() && !(saved?.hasKey && saved.kind === kind);
 }
 
 function kindLabel(kind: AgentProviderKind, t: Translate): string {
@@ -1066,7 +1112,7 @@ function AgentSettingsPanel({ settings, onChange, onSaved, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [choice, setChoice] = useState((settings.source === "own" && settings.activeProviderId) || "aliasmode");
+  const [choice, setChoice] = useState(() => settingsChoice(settings));
   const [editing, setEditing] = useState<AgentProviderView | "new" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1079,11 +1125,28 @@ function AgentSettingsPanel({ settings, onChange, onSaved, onClose }: {
     setEditing(null);
     requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(focus)?.focus());
   };
+  /**
+   * A new provider is put to use at once: the user just set it up, and a picked but unsaved row
+   * looked switched while the agent still used AliasMode AI.
+   */
+  const useNew = async (next: AgentSettingsView, id: string) => {
+    setBusy(true); setError(null);
+    try {
+      const applied = await saveAgentSettings({ source: "own", activeProviderId: id });
+      onChange(applied);
+      setChoice(settingsChoice(applied));
+    } catch (failure) {
+      setChoice(settingsChoice(next));
+      setError(settingsError(failure, t));
+    } finally { setBusy(false); }
+  };
   if (editing) return <ProviderForm provider={editing === "new" ? null : editing}
     onBack={() => backToList(editing === "new" ? ".agent-add-provider" : ".agent-source.on input")}
-    onDone={(next, savedId) => {
+    onDone={(next, outcome) => {
       onChange(next);
-      if (savedId) setChoice(savedId);
+      // A deleted provider that was in use hands over to the one the backend chose.
+      if (outcome.deleted) setChoice(settingsChoice(next));
+      if (outcome.created) void useNew(next, outcome.created);
       backToList(".agent-source.on input");
     }} />;
 
@@ -1127,8 +1190,8 @@ function AgentSettingsPanel({ settings, onChange, onSaved, onClose }: {
 function ProviderForm({ provider, onBack, onDone }: {
   provider: AgentProviderView | null;
   onBack: () => void;
-  /** Saved (with the provider's id) or deleted (null). */
-  onDone: (settings: AgentSettingsView, savedId: string | null) => void;
+  /** Saved, with the id of a provider it created, or deleted. */
+  onDone: (settings: AgentSettingsView, outcome: { created?: string; deleted?: true }) => void;
 }) {
   const { t } = useTranslation();
   const [kind, setKind] = useState<AgentProviderKind>(provider?.kind ?? "openai");
@@ -1143,6 +1206,9 @@ function ProviderForm({ provider, onBack, onDone }: {
   const preset = PROVIDER_KINDS.find((item) => item.kind === kind)!;
   const custom = kind === "custom";
   const speech = hasSpeechEndpoint(kind);
+  const ready = providerFieldsReady({ kind, name, model, baseUrl });
+  const keyRequired = providerKeyRequired(kind, apiKey, provider);
+  const keepsKey = !!provider?.hasKey && (custom || provider.kind === kind);
 
   // On success the form unmounts, so only a failure clears the busy state.
   const run = async (what: "save" | "delete", work: () => Promise<void>) => {
@@ -1157,11 +1223,11 @@ function ProviderForm({ provider, onBack, onDone }: {
       ...(key !== undefined ? { apiKey: key } : {}),
       ...(speech ? { speechModel: speechModel.trim() } : {}),
     });
-    onDone(result.settings, result.provider.id);
+    onDone(result.settings, provider ? {} : { created: result.provider.id });
   });
   const remove = () => {
     if (!provider || !confirm(t("Delete the provider {name} and its saved API key?", { name: provider.name }))) return;
-    void run("delete", async () => onDone(await deleteAgentProvider(provider.id), null));
+    void run("delete", async () => onDone(await deleteAgentProvider(provider.id), { deleted: true }));
   };
 
   return <form className="agent-settings" aria-busy={!!busy} onSubmit={(event) => { event.preventDefault(); save(apiKey.trim() || undefined); }}>
@@ -1187,11 +1253,13 @@ function ProviderForm({ provider, onBack, onDone }: {
       <label className="fld"><span>{t("Model")}</span><input className="input" value={model} placeholder={preset.model}
         spellCheck={false} onChange={(event) => setModel(event.target.value)} /></label>
       <label className="fld"><span>{t("API key")}</span><input className="input" type="password" autoComplete="off" value={apiKey}
-        placeholder={provider?.hasKey ? t("Saved. Leave blank to keep it.") : custom ? t("Optional") : t("Paste the key from your provider")}
+        aria-required={!custom}
+        placeholder={keepsKey ? t("Saved. Leave blank to keep it.") : custom ? t("Optional") : t("Paste the key from your provider")}
         onChange={(event) => setApiKey(event.target.value)} /></label>
       {speech && <label className="fld"><span>{t("Speech-to-text model")}</span><input className="input" value={speechModel} placeholder="whisper-1"
         spellCheck={false} title={t("For voice input. Leave blank for whisper-1.")} onChange={(event) => setSpeechModel(event.target.value)} /></label>}
-      {provider?.hasKey && <button type="button" className="agent-link agent-remove-key" disabled={!!busy} onClick={() => save("")}>{t("Remove saved key")}</button>}
+      {custom && provider?.hasKey && <button type="button" className="agent-link agent-remove-key" disabled={!!busy || !ready}
+        onClick={() => save("")}>{t("Remove saved key")}</button>}
     </div>
     {error && <div className="agent-error" role="alert">{error}</div>}
     <div className="agent-settings-actions">
@@ -1199,7 +1267,7 @@ function ProviderForm({ provider, onBack, onDone }: {
         {busy === "delete" ? t("Deleting…") : t("Delete")}
       </button>}
       <button type="button" className="btn ghost sm" disabled={!!busy} onClick={onBack}>{t("Cancel")}</button>
-      <button type="submit" className="btn primary sm" disabled={!!busy || !name.trim() || !model.trim() || (custom && !baseUrl.trim())}
+      <button type="submit" className="btn primary sm" disabled={!!busy || !ready || keyRequired}
         aria-busy={busy === "save"}>{busy === "save" ? t("Saving…") : t("Save")}</button>
     </div>
   </form>;

@@ -1229,5 +1229,16 @@
   "At most 20 providers are allowed": "最多只能有 20 个提供商",
   "Enter an HTTP(S) model server URL without credentials, query or fragment": "请输入 HTTP(S) 模型服务器 URL，不能包含凭据、查询参数或片段",
   "Enter or clear the API key when changing the server origin": "更改服务器来源时，请重新输入或移除 API 密钥",
-  "Keep API keys in the API key field only": "API 密钥只能填写在 API 密钥字段"
+  "Keep API keys in the API key field only": "API 密钥只能填写在 API 密钥字段",
+  "Enter the API key": "请输入 API 密钥",
+  "Built-in providers use their official server. Choose Custom for another URL": "内置提供商只能使用官方服务器。其他 URL 请选择“自定义”",
+  "Invalid API key": "API 密钥格式不正确",
+  "Invalid speech model": "语音转文字模型格式不正确",
+  "Provider response contained private credentials": "提供商的响应包含私密凭据，已停止显示",
+  "Your model server did not answer": "模型服务器没有响应",
+  "Your model server has no speech-to-text endpoint": "模型服务器没有语音转文字端点",
+  "Your model server sent no answer": "模型服务器没有返回答复",
+  "Your model server sent no transcript": "模型服务器没有返回转录文字",
+  "Your model server answered {status}": "模型服务器响应 {status}",
+  "Your model server answered {status}: {detail}": "模型服务器响应 {status}：{detail}"
 }

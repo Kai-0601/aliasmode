@@ -30,3 +30,10 @@ v0.1.0-beta.76-fork.4  2026-11-28
 Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features，基準 f1c39c6）。
 主要變化：略過殘缺的供應商；舊網址無效時保留金鑰供修復。內建種類限官方端點且必須有金鑰；自訂種類允許短佔位金鑰。送出前依種類調整工具定義與簽章，不修改 MCP 原始定義或既有對話。聊天及轉錄的上游錯誤細節先保護金鑰，再限制為 200 字。
 驗證：bunx tsc --noEmit 通過；bun test agent-runner.test.ts ui.test.ts 為 300 通過、0 失敗。測試使用 connectInProcess 列出的 53 個工具與模擬供應商回應。環境未提供三家的 API 金鑰，未驗證遠端是否接受實際請求。
+
+v0.1.0-beta.76-fork.5  2026-11-28
+摘要：修正智慧體多供應商設定介面與對話清單分隔線的前端審查問題。
+Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features，基準 0e780aa）。
+主要變化：刪除使用中供應商後，選單選取跟隨後端回傳的設定；新增的供應商儲存後立即套用。分隔線上限改以 .agent-page 實際寬度計算（ResizeObserver，含主導覽側欄收合／展開），Alt／Ctrl／Meta 組合鍵與非主要指標不處理。內建種類金鑰必填、換種類須重新輸入；「移除已儲存的金鑰」只留給自訂種類，並與儲存共用欄位檢查。依共用契約補充第 4 點補齊錯誤翻譯，「Your model server answered {status}: {detail}」只翻固定部分；對話錯誤提示與輸入框錯誤（含語音輸入）同樣翻譯。新增 12 個繁中／簡中字串。
+驗證：bunx tsc --noEmit 通過；bun test web/ dashboard-ui.test.ts ui.test.ts 406 通過、0 失敗；i18n:locales:check 與 sync-zh-tw.py --check 通過；以 Playwright 在本機伺服器（暫存 state root）與本機模擬模型伺服器逐項實測六點，含淺色與深色主題、完整頁面、420px 側面板、800px 視窗下主導覽側欄收合與展開。
+限制：未以真實供應商金鑰呼叫模型；語音輸入以 Chromium 假麥克風測試，未用真實麥克風；「Enter the API key」與「Built-in providers use their official server…」在介面上無法觸發（按鈕已停用、內建種類不送網址），只以單元測試確認翻譯。

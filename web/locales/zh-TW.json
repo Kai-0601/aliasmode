@@ -1254,5 +1254,16 @@
   "At most 20 providers are allowed": "最多只能有 20 個供應商",
   "Enter an HTTP(S) model server URL without credentials, query or fragment": "請輸入 HTTP(S) 模型伺服器 URL，不可包含帳密、查詢參數或片段",
   "Enter or clear the API key when changing the server origin": "變更伺服器來源時，請重新輸入或移除 API 金鑰",
-  "Keep API keys in the API key field only": "API 金鑰只能填在 API 金鑰欄位"
+  "Keep API keys in the API key field only": "API 金鑰只能填在 API 金鑰欄位",
+  "Enter the API key": "請輸入 API 金鑰",
+  "Built-in providers use their official server. Choose Custom for another URL": "內建供應商只能使用官方伺服器。其他 URL 請選擇「自訂」",
+  "Invalid API key": "API 金鑰格式不正確",
+  "Invalid speech model": "語音轉文字模型格式不正確",
+  "Provider response contained private credentials": "供應商的回應含有私密憑證，已停止顯示",
+  "Your model server did not answer": "模型伺服器沒有回應",
+  "Your model server has no speech-to-text endpoint": "模型伺服器沒有語音轉文字端點",
+  "Your model server sent no answer": "模型伺服器沒有傳回答覆",
+  "Your model server sent no transcript": "模型伺服器沒有傳回轉錄文字",
+  "Your model server answered {status}": "模型伺服器回應 {status}",
+  "Your model server answered {status}: {detail}": "模型伺服器回應 {status}：{detail}"
 }
