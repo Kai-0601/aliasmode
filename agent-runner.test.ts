@@ -25,6 +25,7 @@ import {
   type AgentToolSession,
 } from "./agent-runner.ts";
 import { CloudApiError } from "./cloud-client.ts";
+import { connectInProcess } from "./agent/in-process-host.mjs";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -365,7 +366,7 @@ describe("AgentRunner", () => {
 
   test("rejects invalid providers and the 21st entry without changing settings", () => {
     const { agent } = runner(async () => ({ message: { role: "assistant", content: "" } }));
-    const valid = { kind: "openai", name: "Work", model: "chat" };
+    const valid = { kind: "openai", name: "Work", model: "chat", apiKey: "fixture-api-key" };
     for (const fields of [{ kind: "wrong" }, { kind: "custom" }, { name: " " }, { name: "a".repeat(41) }, { model: "" },
       { baseUrl: "file:///tmp" }, { baseUrl: "https://user:pass@host/" }, { id: "unknown" }, { apiKey: null }]) {
       expect(() => agent.saveProvider({ ...valid, ...fields })).toThrow();
@@ -494,7 +495,7 @@ describe("voice input", () => {
     await agent.transcribe(audio);
     expect(seen[1].settings.model).toBe("whisper-large-v3");
     for (const kind of ["gemini", "anthropic"]) {
-      const { provider } = agent.saveProvider({ kind, model: "m", name: kind });
+      const { provider } = agent.saveProvider({ kind, model: "m", name: kind, apiKey: "fixture-api-key" });
       agent.saveSettings({ source: "own", activeProviderId: provider.id });
       await expect(agent.transcribe(audio)).rejects.toThrow("switch to OpenAI");
     }
@@ -527,8 +528,8 @@ describe("voice input", () => {
     expect(form.get("prompt")).toBeNull();
     expect((form.get("file") as File).name).toBe("speech.m4a");
 
-    const missing = ownModelTranscribe({ baseUrl: "http://x/v1", model: "m" }, (async () => new Response("no", { status: 404 })) as unknown as typeof fetch);
-    await expect(missing({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toThrow("no speech-to-text endpoint");
+    const missing = ownModelTranscribe({ baseUrl: "http://x/v1", model: "m" }, (async () => new Response("no", { status: 404, headers: { "content-type": "text/plain" } })) as unknown as typeof fetch);
+    await expect(missing({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toThrow("Your model server answered 404: no");
     const down = ownModelTranscribe({ baseUrl: "http://x/v1", model: "m" }, (async () => { throw new Error("refused"); }) as unknown as typeof fetch);
     await expect(down({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toThrow("did not answer");
   });
@@ -549,6 +550,136 @@ describe("compact", () => {
 });
 
 describe("model providers", () => {
+  test.each(["https://old.test/v1?api-version=1", "https://user:pass@old.test/v1", "old.test/v1", "broken JSON", "partial array"])(
+    "settings remain repairable after reading %s", (sample) => {
+      const { agent, root } = runner(async () => ({ message: { role: "assistant", content: "" } }));
+      const path = join(root, "agent", "settings.json");
+      mkdirSync(join(root, "agent"), { recursive: true });
+      const apiKey = "legacy-fixture-key";
+      const old = { source: "own", model: "old", apiKey, baseUrl: sample };
+      const valid = { kind: "openai", id: crypto.randomUUID(), name: "Gateway", model: "old", apiKey, baseUrl: "https://old.test/v1", speechModel: "" };
+      const raw = sample === "broken JSON" ? "{" : JSON.stringify(sample === "partial array"
+        ? { source: "own", activeProviderId: valid.id, providers: [null, {}, { ...valid, model: 4 }, valid] } : old);
+      writeFileSync(path, raw);
+      const view = agent.settingsView();
+      expect(readFileSync(path, "utf8")).toBe(raw);
+      expect(view.providers.length).toBe(sample === "broken JSON" ? 0 : 1);
+      if (sample === "partial array") expect(view.providers[0]).toMatchObject({ kind: "custom", baseUrl: valid.baseUrl, hasKey: true });
+      else expect(view.source).toBe("aliasmode");
+      const switched = agent.saveSettings({ source: "aliasmode" });
+      const added = agent.saveProvider({ kind: "openai", name: "New", model: "chat", apiKey: "new-fixture-key" });
+      expect(added.settings.providers.length).toBe(view.providers.length + 1);
+      expect(JSON.stringify([view, switched, added])).not.toContain(apiKey);
+      if (sample !== "broken JSON") expect(JSON.parse(readFileSync(path, "utf8")).providers[0].apiKey).toBe(apiKey);
+      if (sample !== "partial array" && sample !== "broken JSON") {
+        const migrated = view.providers[0]!;
+        expect(migrated).toMatchObject({ kind: "custom", baseUrl: "", hasKey: true });
+        const repair = { ...migrated, baseUrl: "https://fixed.test" };
+        expect(() => agent.saveProvider(repair)).toThrow("Enter or clear the API key when changing the server origin");
+        expect(agent.saveProvider({ ...repair, apiKey: "" }).provider.hasKey).toBe(false);
+      }
+    });
+
+  test.each(["openai", "anthropic", "gemini"])("%s requires its official endpoint and a saved key", (kind) => {
+    const { agent } = runner(async () => ({ message: { role: "assistant", content: "" } }));
+    const input = { kind, name: "Work", model: "m" };
+    expect(() => agent.saveProvider(input)).toThrow("Enter the API key");
+    expect(() => agent.saveProvider({ ...input, baseUrl: "https://other.test", apiKey: "fixture-key" }))
+      .toThrow("Built-in providers use their official server. Choose Custom for another URL");
+    const { provider } = agent.saveProvider({ ...input, apiKey: "fixture-key" });
+    expect(() => agent.saveProvider({ ...input, id: provider.id, apiKey: "" })).toThrow("Enter the API key");
+    expect(agent.saveProvider({ ...input, id: provider.id }).provider.hasKey).toBe(true);
+  });
+
+  test.each(["ollama", "v1", "lm-studio"])("uses the eight-character threshold for %s", async (key) => {
+    const reply = `running ${key}`;
+    const { agent } = runner(async () => ({ message: { role: "assistant", content: "" } }), {
+      ownChat: (s) => ownModelChat(s, (async () => Response.json({ choices: [{ message: { role: "assistant", content: reply } }] })) as unknown as typeof fetch),
+    });
+    const local = { kind: "custom", name: "Local", baseUrl: "http://localhost/v1", model: "model" };
+    agent.saveProvider({ ...local, apiKey: key });
+    const add = () => agent.saveProvider({ ...local, name: reply });
+    if (key.length < 8) expect(add().provider.name).toBe(reply);
+    else expect(add).toThrow("Keep API keys in the API key field only");
+    agent.saveSettings({ source: "own" });
+    const done = await settled(agent, agent.start("hi").id);
+    if (key.length < 8) expect(done.messages.at(-1)?.content).toBe(reply);
+    else expect(done.error).toBe("Provider response contained private credentials");
+  });
+
+  test("adapts the real MCP and Playwright tool declarations without changing their source", async () => {
+    const host = await connectInProcess({ disconnect() {}, enqueue() { throw Error("No runtime operations in schema test"); } });
+    try {
+      const { tools } = await host.client.listTools();
+      const request: AgentChatRequest = { messages: [], tools: tools.map((t) => ({
+        type: "function", function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema },
+      })) };
+      const original = structuredClone(request.tools);
+      expect(tools.some((t) => t.name.startsWith("browser_"))).toBe(true);
+      for (const kind of ["openai", "anthropic", "gemini", "custom"] as const) {
+        let sent!: AgentChatRequest["tools"];
+        const chat = ownModelChat({ kind, baseUrl: "https://mock.test", model: "m" }, (async (_url, init) => {
+          sent = JSON.parse(String(init?.body)).tools;
+          return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+        }) as typeof fetch);
+        await chat(request, new AbortController().signal);
+        expect(sent.map((t) => t.function.name)).toEqual(original.map((t) => t.function.name));
+        if (kind === "custom") expect(sent).toEqual(original);
+        else {
+          for (const { function: fn } of sent) for (const key of ["oneOf", "allOf", "anyOf", "not"]) expect(fn.parameters).not.toHaveProperty(key);
+          const proxy = sent.find((t) => t.function.name === "aliasmode_profiles_replace_proxies")!;
+          expect(proxy.function.description).toContain("exactly one of replacements or csv");
+          expect(proxy.function.description).toContain("exactly one of profileId or username");
+          if (kind === "gemini") {
+            for (const key of ["$schema", "oneOf", "not", "additionalProperties", "exclusiveMinimum"]) {
+              expect(JSON.stringify(sent)).not.toContain(`"${key}":`);
+            }
+          }
+        }
+        expect(request.tools).toEqual(original);
+      }
+    } finally {
+      await host.close();
+    }
+  });
+
+  test("resumes another model's tool history on Gemini without saving the synthetic signature", async () => {
+    let count = 0;
+    let sent!: AgentChatRequest;
+    const { agent, root } = runner(async () => {
+      if (count++) throw new Error("Interrupted");
+      return { message: toolCall("first", "aliasmode_profiles_list") };
+    }, { ownChat: (s) => ownModelChat(s, (async (_url, init) => {
+      sent = JSON.parse(String(init?.body));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "done" } }] });
+    }) as typeof fetch) });
+    const { id } = agent.start("hi");
+    const before = await settled(agent, id);
+    expect(before.status).toBe("error");
+    agent.saveProvider({ kind: "gemini", name: "Gemini", model: "m", apiKey: "gemini-fixture" });
+    agent.saveSettings({ source: "own" });
+    agent.resume(id);
+    expect((await settled(agent, id)).status).toBe("idle");
+    expect(sent.messages.find((m) => m.role === "assistant")).toMatchObject({
+      tool_calls: [{ extra_content: { google: { thought_signature: "skip_thought_signature_validator" } } }],
+    });
+    const saved = JSON.parse(readFileSync(join(root, "agent", "local", "conversations", `${id}.json`), "utf8"));
+    expect(saved.messages.slice(0, -1)).toEqual(before.messages);
+  });
+
+  test.each(["chat", "transcribe"])("%s reports redacted and truncated upstream details", async (mode) => {
+    for (const [key, message, expected] of [
+      ["fixture-secret", `Invalid fixture-secret ${"a".repeat(300)}`, `: ${("Invalid [REDACTED] " + "a".repeat(300)).slice(0, 200)}`],
+      ["v1", "Invalid API key: v1", ""], ["v1", "quota exceeded", ": quota exceeded"], ["long-fixture", "", ""],
+    ] as const) {
+      const fail = (async () => Response.json({ error: { message } }, { status: 429 })) as unknown as typeof fetch;
+      const s = { baseUrl: "https://mock.test", apiKey: key, model: "m" };
+      const promise = mode === "chat" ? ownModelChat(s, fail)({ messages: [], tools: [] }, new AbortController().signal)
+        : ownModelTranscribe(s, fail)({ bytes: new Uint8Array([1]), mime: "audio/webm" });
+      await expect(promise).rejects.toHaveProperty("message", `Your model server answered 429${expected}`);
+    }
+  });
+
   test("own model posts OpenAI chat completions with the key", async () => {
     let seen: { url: string; init: RequestInit } | undefined;
     const chat = ownModelChat({ baseUrl: "http://localhost:11434/v1", model: "qwen3", apiKey: "k" }, (async (url: string, init: RequestInit) => {
@@ -615,8 +746,8 @@ describe("model providers", () => {
         return { message: { role: "assistant", content: "ok" } };
       },
     });
-    const a = agent.saveProvider({ kind: "openai", name: "A", model: "a" }).provider;
-    const b = agent.saveProvider({ kind: "openai", name: "B", model: "b" }).provider;
+    const a = agent.saveProvider({ kind: "openai", name: "A", model: "a", apiKey: "fixture-a" }).provider;
+    const b = agent.saveProvider({ kind: "openai", name: "B", model: "b", apiKey: "fixture-b" }).provider;
     agent.saveSettings({ source: "own", activeProviderId: a.id });
     const { id } = agent.start("one");
     await started.promise;
@@ -676,7 +807,7 @@ describe("agent UI routes", () => {
     expect(disk().providers[0]).toMatchObject({ baseUrl: "https://one.test/v2", apiKey: key });
     expect((await request("POST", "/providers", { ...update, baseUrl: "https://two.test", apiKey: "" })).provider.hasKey).toBe(false);
     expect(disk().providers[0].apiKey).toBeUndefined();
-    const { provider: b } = await request("POST", "/providers", { kind: "openai", name: "Second", model: "m" });
+    const { provider: b } = await request("POST", "/providers", { kind: "openai", name: "Second", model: "m", apiKey: key });
     await request("POST", "/settings", { source: "own", activeProviderId: b.id });
     expect((await request("GET", "")).settings.activeProviderId).toBe(b.id);
     expect((await request("DELETE", `/providers/${b.id}`)).settings).toMatchObject({ source: "own", activeProviderId: a.id });

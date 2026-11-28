@@ -24,3 +24,9 @@ Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features）。
 主要變化：web/agent.tsx 模型選單改為「清單／供應商表單」兩種狀態切換，金鑰只寫不讀，語音轉文字模型改為每個供應商各自設定，語音輸入依使用中供應商種類判斷；新增可拖曳、可鍵盤操作的分隔線，寬度存於 aliasmode.agent.historyWidth。web/api.ts 新增 saveAgentProvider、deleteAgentProvider。新增 22 個繁中／簡中字串，移除不再使用的「Your own model (advanced)」。
 驗證：bunx tsc --noEmit 通過；bun test web/ dashboard-ui.test.ts ui.test.ts 402 通過、0 失敗；i18n:locales:check 與 sync-zh-tw.py --check 通過；以 Playwright 在本機伺服器（暫存 state root）實測繁中淺色與深色主題、完整頁面與側面板、供應商新增／編輯／刪除與錯誤顯示、拖曳與鍵盤操作。
 限制：未以真實供應商金鑰呼叫模型；未以真實麥克風測試語音輸入；ru-RU 仍留有一筆已不使用的舊字串（不影響測試與顯示）。
+
+v0.1.0-beta.76-fork.4  2026-11-28
+摘要：修正智慧體後端的舊設定復原、金鑰驗證、內建供應商工具格式、Gemini 對話續跑與上游錯誤顯示。
+Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features，基準 f1c39c6）。
+主要變化：略過殘缺的供應商；舊網址無效時保留金鑰供修復。內建種類限官方端點且必須有金鑰；自訂種類允許短佔位金鑰。送出前依種類調整工具定義與簽章，不修改 MCP 原始定義或既有對話。聊天及轉錄的上游錯誤細節先保護金鑰，再限制為 200 字。
+驗證：bunx tsc --noEmit 通過；bun test agent-runner.test.ts ui.test.ts 為 300 通過、0 失敗。測試使用 connectInProcess 列出的 53 個工具與模擬供應商回應。環境未提供三家的 API 金鑰，未驗證遠端是否接受實際請求。

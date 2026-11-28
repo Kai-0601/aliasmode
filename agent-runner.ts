@@ -72,12 +72,24 @@ function providerView(p: AgentProvider): AgentProviderView {
   return { id: p.id, kind: p.kind, name: p.name, baseUrl: p.baseUrl, model: p.model, speechModel: p.speechModel, hasKey: !!p.apiKey };
 }
 
-function providerUrl(input: unknown): URL {
+function providerUrl(input: unknown): URL | undefined {
   const url = typeof input === "string" && URL.canParse(input) ? new URL(input) : undefined;
-  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
-    throw new AgentError("Enter an HTTP(S) model server URL without credentials, query or fragment");
-  }
-  return url;
+  return url && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password && !/[?#]/.test(url.href) ? url : undefined;
+}
+
+function isProviderKind(value: unknown): value is AgentProviderKind {
+  return typeof value === "string" && Object.hasOwn(providerUrls, value);
+}
+
+function storedProvider(raw: unknown): AgentProvider | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const p = raw as Record<string, unknown>;
+  if (!isProviderKind(p.kind) || typeof p.id !== "string" || !p.id || typeof p.name !== "string" ||
+      typeof p.baseUrl !== "string" || typeof p.model !== "string" || typeof p.speechModel !== "string" ||
+      (p.apiKey !== undefined && typeof p.apiKey !== "string")) return;
+  const baseUrl = providerUrl(p.baseUrl)?.href.replace(/\/+$/, "") ?? "";
+  return { id: p.id, name: p.name, model: p.model, speechModel: p.speechModel, baseUrl,
+    kind: baseUrl === providerUrls[p.kind] ? p.kind : "custom", ...(p.apiKey ? { apiKey: p.apiKey } : {}) };
 }
 
 function settingsView(settings: AgentSettings): AgentSettingsView {
@@ -248,14 +260,20 @@ export class AgentRunner {
     if (!existsSync(this.settingsPath())) return empty;
     try {
       const raw = JSON.parse(readFileSync(this.settingsPath(), "utf8"));
-      if (Array.isArray(raw.providers)) return raw;
+      if (Array.isArray(raw.providers)) {
+        const providers = (raw.providers as unknown[]).map(storedProvider).filter((p) => p !== undefined);
+        const active = providers.find((p) => p.id === raw.activeProviderId);
+        return { providers, activeProviderId: active?.id ?? providers[0]?.id ?? null, source: raw.source === "own" && active?.baseUrl ? "own" : "aliasmode" };
+      }
       if (!raw.baseUrl && !raw.model && !raw.apiKey && !raw.speechModel) return empty;
       const id = legacyProviderId(this.settingsPath());
-      const provider: AgentProvider = { id, kind: "custom", name: "Custom", baseUrl: raw.baseUrl ? providerUrl(raw.baseUrl).href.replace(/\/+$/, "") : "",
-        model: raw.model ?? "", speechModel: raw.speechModel ?? "", apiKey: raw.apiKey };
-      return { source: raw.source === "own" ? "own" : "aliasmode", providers: [provider], activeProviderId: id };
+      const baseUrl = providerUrl(raw.baseUrl)?.href.replace(/\/+$/, "") ?? "";
+      const provider: AgentProvider = { id, kind: "custom", name: "Custom", baseUrl,
+        model: typeof raw.model === "string" ? raw.model : "", speechModel: typeof raw.speechModel === "string" ? raw.speechModel : "",
+        ...(typeof raw.apiKey === "string" ? { apiKey: raw.apiKey } : {}) };
+      return { source: raw.source === "own" && baseUrl ? "own" : "aliasmode", providers: [provider], activeProviderId: id };
     } catch {
-      throw new AgentError("Could not read agent settings", 500);
+      return empty;
     }
   }
 
@@ -273,6 +291,9 @@ export class AgentRunner {
       current.activeProviderId = provider.id;
     }
     if (body.source === "own" && !current.activeProviderId) throw new AgentError("Choose a provider first");
+    if (body.source === "own" && !current.providers.find((p) => p.id === current.activeProviderId)?.baseUrl) {
+      throw new AgentError("Enter an HTTP(S) model server URL without credentials, query or fragment");
+    }
     current.source = body.source;
     writeJson(this.settingsPath(), current, true);
     return settingsView(current);
@@ -281,12 +302,15 @@ export class AgentRunner {
   saveProvider(input: unknown): { settings: AgentSettingsView; provider: AgentProviderView } {
     const body = (input ?? {}) as Record<string, unknown>;
     const { kind } = body;
-    if (kind !== "openai" && kind !== "gemini" && kind !== "anthropic" && kind !== "custom") throw new AgentError("Choose a provider kind");
+    if (!isProviderKind(kind)) throw new AgentError("Choose a provider kind");
     const name = typeof body.name === "string" ? body.name.trim() : "";
     if (!name || [...name].length > 40) throw new AgentError("Enter a provider name of 1 to 40 characters");
     const model = typeof body.model === "string" ? body.model.trim() : "";
     if (!model) throw new AgentError("Enter the model name");
     const url = providerUrl(body.baseUrl === undefined ? providerUrls[kind] : body.baseUrl);
+    const baseUrl = url?.href.replace(/\/+$/, "");
+    if (kind !== "custom" && baseUrl !== providerUrls[kind]) throw new AgentError("Built-in providers use their official server. Choose Custom for another URL");
+    if (!url || !baseUrl) throw new AgentError("Enter an HTTP(S) model server URL without credentials, query or fragment");
     const current = this.settings();
     const index = current.providers.findIndex((p) => p.id === body.id);
     const old = current.providers[index];
@@ -294,17 +318,18 @@ export class AgentRunner {
     if (!old && current.providers.length >= 20) throw new AgentError("At most 20 providers are allowed");
     if (body.apiKey !== undefined && typeof body.apiKey !== "string") throw new AgentError("Invalid API key");
     if (body.speechModel !== undefined && typeof body.speechModel !== "string") throw new AgentError("Invalid speech model");
-    if (old?.apiKey && body.apiKey === undefined && (!old.baseUrl || providerUrl(old.baseUrl).origin !== url.origin)) {
+    if (old?.apiKey && body.apiKey === undefined && providerUrl(old.baseUrl)?.origin !== url.origin) {
       throw new AgentError("Enter or clear the API key when changing the server origin");
     }
     const apiKey = body.apiKey === undefined ? old?.apiKey : body.apiKey.trim();
-    const provider: AgentProvider = { id: old?.id ?? randomUUID(), kind, name, baseUrl: url.href.replace(/\/+$/, ""), model,
+    if (kind !== "custom" && !apiKey) throw new AgentError("Enter the API key");
+    const provider: AgentProvider = { id: old?.id ?? randomUUID(), kind, name, baseUrl, model,
       speechModel: body.speechModel?.trim() ?? old?.speechModel ?? "", ...(apiKey ? { apiKey } : {}) };
     if (old) current.providers[index] = provider;
     else current.providers.push(provider);
     // A key pasted into a display field or URL path would otherwise be returned by GET.
     for (const { apiKey: key } of current.providers) {
-      if (key && current.providers.some((p) => [p.name, p.baseUrl, p.model, p.speechModel].some((v) => v.includes(key)))) {
+      if (key && key.length >= 8 && current.providers.some((p) => [p.name, p.baseUrl, p.model, p.speechModel].some((v) => v.includes(key)))) {
         throw new AgentError("Keep API keys in the API key field only");
       }
     }
@@ -871,8 +896,60 @@ function standardMessages(messages: AgentChatRequest["messages"]): AgentChatRequ
     ? { ...m, tool_calls: m.tool_calls.map(({ extra_content, ...call }) => call) } : m);
 }
 
+function geminiMessages(messages: AgentChatRequest["messages"]): AgentChatRequest["messages"] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || !m.tool_calls?.length) return m;
+    const [first, ...parallel] = m.tool_calls;
+    if (first!.extra_content?.google?.thought_signature) return m;
+    // Only the first parallel call needs a signature when importing another model's history.
+    return { ...m, tool_calls: [{ ...first!, extra_content: { google: { thought_signature: "skip_thought_signature_validator" } } }, ...parallel] };
+  });
+}
+
+const geminiSchemaFields = new Set(["type", "title", "description", "format", "nullable", "default", "enum", "example",
+  "minimum", "maximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "items", "properties",
+  "required", "minProperties", "maxProperties", "propertyOrdering", "anyOf"]);
+
+function modelTools(tools: AgentChatRequest["tools"], kind?: AgentProviderKind): AgentChatRequest["tools"] {
+  if (!kind || kind === "custom") return tools;
+  function adapt(schema: Record<string, unknown>, root: boolean): void {
+    for (const key of Object.keys(schema)) {
+      if ((root && ["oneOf", "allOf", "anyOf", "not"].includes(key)) || (kind === "gemini" && !geminiSchemaFields.has(key))) delete schema[key];
+    }
+    if (kind !== "gemini") return;
+    // Traverse schemas, not arbitrary dictionaries: a tool argument can itself be named "not".
+    for (const child of [...Object.values(schema.properties ?? {}), schema.items, ...(Array.isArray(schema.anyOf) ? schema.anyOf : [])]) {
+      if (child && typeof child === "object") adapt(child, false);
+    }
+  }
+  const copy = structuredClone(tools);
+  for (const { function: fn } of copy) {
+    adapt(fn.parameters, true);
+    if (fn.name === "aliasmode_profiles_replace_proxies") {
+      fn.description += " Provide exactly one of replacements or csv. Each replacement must identify exactly one of profileId or username.";
+    }
+    if (kind === "gemini" && fn.name === "aliasmode_schedules_save") fn.description += " If provided, everyHours must be greater than zero.";
+  }
+  return copy;
+}
+
+async function providerError(response: Response, key?: string): Promise<AgentError> {
+  const text = await response.text().catch(() => "");
+  let message: unknown;
+  try {
+    const body = JSON.parse(text);
+    message = body?.error?.message ?? body?.error ?? body?.message;
+  } catch {
+    if (response.headers.get("content-type")?.startsWith("text/plain")) message = text;
+  }
+  let detail = typeof message === "string" ? message : "";
+  if (key && detail.includes(key)) detail = key.length < 8 ? "" : detail.replaceAll(key, "[REDACTED]");
+  detail = key && detail.includes(key) ? "" : detail.trim();
+  return new AgentError(`Your model server answered ${response.status}${detail ? `: ${[...detail.slice(0, 400)].slice(0, 200).join("")}` : ""}`, 502);
+}
+
 function checkProviderReply(value: unknown, key?: string): void {
-  if (!key) return;
+  if (!key || key.length < 8) return;
   if (typeof value === "string" && value.includes(key)) throw new AgentError("Provider response contained private credentials", 502);
   if (value && typeof value === "object") {
     for (const field of Object.values(value)) checkProviderReply(field, key);
@@ -894,14 +971,15 @@ export function ownModelChat(
           "content-type": "application/json",
           ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
         },
-        body: JSON.stringify({ model: settings.model, messages: settings.kind === "gemini" ? request.messages : standardMessages(request.messages), tools: request.tools }),
+        body: JSON.stringify({ model: settings.model, messages: settings.kind === "gemini" ? geminiMessages(request.messages) : standardMessages(request.messages),
+          tools: modelTools(request.tools, settings.kind) }),
         signal,
       });
     } catch (error) {
       if (signal.aborted) throw error;
       throw new AgentError("Your model server did not answer", 502);
     }
-    if (!response.ok) throw new AgentError(`Your model server answered ${response.status}`, 502);
+    if (!response.ok) throw await providerError(response, settings.apiKey);
     const body = await response.json().catch(() => undefined) as any;
     const message = body?.choices?.[0]?.message;
     if (!message) throw new AgentError("Your model server sent no answer", 502);
@@ -936,11 +1014,7 @@ export function ownModelTranscribe(
     } catch {
       throw new AgentError("Your model server did not answer", 502);
     }
-    if (!response.ok) {
-      throw new AgentError(response.status === 404
-        ? "Your model server has no speech-to-text endpoint"
-        : `Your model server answered ${response.status}`, 502);
-    }
+    if (!response.ok) throw await providerError(response, settings.apiKey);
     const body = await response.json().catch(() => undefined) as any;
     if (typeof body?.text !== "string") throw new AgentError("Your model server sent no transcript", 502);
     checkProviderReply(body.text, settings.apiKey);
