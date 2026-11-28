@@ -12,7 +12,14 @@ export interface AgentMessage {
   content: string | null;
   tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
   tool_call_id?: string;
+  /** Images the user attached, as data URLs. The model receives them as image parts. */
+  images?: string[];
 }
+
+/** A message as the model receives it: a user message with images carries content parts. */
+export type AgentWireMessage = Omit<AgentMessage, "content" | "images"> & {
+  content: string | null | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[];
+};
 
 export type AgentStatus = "idle" | "running" | "paused" | "error";
 
@@ -37,6 +44,8 @@ export interface AgentSettings {
   baseUrl?: string;
   model?: string;
   apiKey?: string;
+  /** Speech-to-text model on the user's own server, for voice input. */
+  speechModel?: string;
 }
 
 export interface AgentSettingsView {
@@ -44,6 +53,7 @@ export interface AgentSettingsView {
   baseUrl: string;
   model: string;
   hasKey: boolean;
+  speechModel: string;
 }
 
 export interface AgentTool {
@@ -61,7 +71,7 @@ export interface AgentToolSession {
 }
 
 export interface AgentChatRequest {
-  messages: ({ role: "system"; content: string } | AgentMessage)[];
+  messages: ({ role: "system"; content: string } | AgentWireMessage)[];
   tools: { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } }[];
 }
 
@@ -71,6 +81,16 @@ export interface AgentChatResult {
 }
 
 export type AgentChat = (request: AgentChatRequest, signal: AbortSignal) => Promise<AgentChatResult>;
+
+export interface AgentAudio {
+  bytes: Uint8Array;
+  /** "audio/webm", "audio/mp4"... without codec parameters. */
+  mime: string;
+  /** BCP47 language of the speech, when known. */
+  language?: string;
+}
+
+export type AgentTranscribe = (audio: AgentAudio) => Promise<string>;
 
 export class AgentError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -98,6 +118,13 @@ const HIDDEN_TOOLS = new Set(["browser_take_screenshot", "browser_pdf_save", "br
 export const AGENT_FILES_MAX_BYTES = 1024 ** 3;
 /** Older chats beyond this many are deleted when a new chat starts. */
 export const AGENT_MAX_CONVERSATIONS = 200;
+export const AGENT_TITLE_MAX_CHARS = 80;
+/** Images per message, and the size of one image as a data URL. The app scales images down before it sends them. */
+export const AGENT_MAX_IMAGES = 4;
+export const AGENT_IMAGE_MAX_CHARS = 4_000_000;
+/** One voice recording; OpenAI-compatible transcription servers take up to 25 MB. */
+export const AGENT_AUDIO_MAX_BYTES = 20 * 1024 * 1024;
+const DEFAULT_SPEECH_MODEL = "whisper-1";
 
 export const AGENT_SYSTEM_PROMPT = `You are the AliasMode agent. AliasMode is an antidetect browser manager: every profile is a separate browser identity with its own fingerprint, cookies and proxy. You work for the user inside their AliasMode app and act through tools.
 
@@ -140,11 +167,14 @@ export interface AgentRunnerOptions {
   /** Model provider: AliasMode credits (undefined without a Cloud account) or the user's own model. */
   cloudChat?: () => AgentChat | undefined;
   ownChat?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { apiKey?: string }) => AgentChat;
+  /** Speech-to-text on the user's own model server, for voice input. */
+  ownTranscribe?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { apiKey?: string }) => AgentTranscribe;
   trash: (operation: "list" | "restore", profileIds?: string[]) => Promise<unknown>;
   log?: (message: string) => void;
 }
 
 interface Active {
+  conversation: AgentConversation;
   controller: AbortController;
   done: Promise<void>;
 }
@@ -185,6 +215,7 @@ export class AgentRunner {
         ...(typeof raw.baseUrl === "string" ? { baseUrl: raw.baseUrl } : {}),
         ...(typeof raw.model === "string" ? { model: raw.model } : {}),
         ...(typeof raw.apiKey === "string" && raw.apiKey ? { apiKey: raw.apiKey } : {}),
+        ...(typeof raw.speechModel === "string" && raw.speechModel ? { speechModel: raw.speechModel } : {}),
       };
     } catch {
       return { source: "aliasmode" };
@@ -193,7 +224,7 @@ export class AgentRunner {
 
   settingsView(): AgentSettingsView {
     const settings = this.settings();
-    return { source: settings.source, baseUrl: settings.baseUrl ?? "", model: settings.model ?? "", hasKey: !!settings.apiKey };
+    return { source: settings.source, baseUrl: settings.baseUrl ?? "", model: settings.model ?? "", hasKey: !!settings.apiKey, speechModel: settings.speechModel ?? "" };
   }
 
   /** `apiKey` undefined keeps the saved key; an empty string removes it. */
@@ -208,7 +239,8 @@ export class AgentRunner {
       if (!model) throw new AgentError("Enter the model name");
     }
     const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : current.apiKey;
-    const next: AgentSettings = { source: body.source, ...(baseUrl ? { baseUrl } : {}), ...(model ? { model } : {}), ...(apiKey ? { apiKey } : {}) };
+    const speechModel = typeof body.speechModel === "string" ? body.speechModel.trim() : current.speechModel;
+    const next: AgentSettings = { source: body.source, ...(baseUrl ? { baseUrl } : {}), ...(model ? { model } : {}), ...(apiKey ? { apiKey } : {}), ...(speechModel ? { speechModel } : {}) };
     writeJson(this.settingsPath(), next, true);
     return this.settingsView();
   }
@@ -253,17 +285,17 @@ export class AgentRunner {
     return () => { this.pauses--; };
   }
 
-  start(prompt: unknown): AgentConversation {
-    const text = cleanPrompt(prompt);
+  start(prompt: unknown, images?: unknown): AgentConversation {
+    const message = userMessage(prompt, images);
     const now = new Date().toISOString();
     const conversation: AgentConversation = {
       id: randomUUID(),
-      title: text.replace(/\s+/g, " ").slice(0, 80),
+      title: cleanTitle(message.content) || "Image",
       createdAt: now,
       updatedAt: now,
       status: "idle",
       billedMicro: 0,
-      messages: [{ role: "user", content: text }],
+      messages: [message],
     };
     this.save(conversation);
     for (const old of this.list().slice(AGENT_MAX_CONVERSATIONS)) {
@@ -272,13 +304,41 @@ export class AgentRunner {
     return this.launch(conversation);
   }
 
-  send(id: string, prompt: unknown): AgentConversation {
-    const text = cleanPrompt(prompt);
+  send(id: string, prompt: unknown, images?: unknown): AgentConversation {
+    const message = userMessage(prompt, images);
     if (this.active.has(id)) throw new AgentError("The agent is still working on this chat", 409);
     const conversation = this.read(id);
-    conversation.messages.push({ role: "user", content: text });
+    conversation.messages.push(message);
     this.save(conversation);
     return this.launch(conversation);
+  }
+
+  /** Renames a chat. Its place in the history stays: a rename is not new activity. */
+  rename(id: string, title: unknown): AgentConversationSummary {
+    const text = cleanTitle(title);
+    if (!text) throw new AgentError("Enter a name for the chat");
+    // A running chat saves its own copy after every step, so the name goes on that copy.
+    const conversation = this.active.get(id)?.conversation ?? this.read(id);
+    conversation.title = text;
+    writeJson(this.conversationPath(id), conversation, false);
+    const { messages: _messages, ...summary } = conversation;
+    return structuredClone(summary);
+  }
+
+  /** Voice input: turns one recording into text on the user's own model server. */
+  async transcribe(input: unknown): Promise<string> {
+    const body = (input ?? {}) as Record<string, unknown>;
+    const mime = typeof body.mime === "string" ? body.mime.split(";")[0]!.trim().toLowerCase() : "";
+    if (!/^audio\/[a-z0-9.+-]+$/.test(mime) || typeof body.audio !== "string" || !body.audio) throw new AgentError("Send an audio recording");
+    if (body.audio.length > Math.ceil(AGENT_AUDIO_MAX_BYTES / 3) * 4) throw new AgentError("The recording is too long", 413);
+    const bytes = new Uint8Array(Buffer.from(body.audio, "base64"));
+    if (!bytes.length) throw new AgentError("Send an audio recording");
+    const settings = this.settings();
+    if (settings.source !== "own" || !settings.baseUrl || !this.options.ownTranscribe) {
+      throw new AgentError("Voice input needs your own model server with a speech-to-text endpoint. Set it up in the model menu.");
+    }
+    const transcribe = this.options.ownTranscribe({ baseUrl: settings.baseUrl, model: settings.speechModel || DEFAULT_SPEECH_MODEL, apiKey: settings.apiKey });
+    return (await transcribe({ bytes, mime, ...(typeof body.language === "string" && body.language ? { language: body.language } : {}) })).trim();
   }
 
   /** Continues a paused or failed run from where it stopped. */
@@ -342,7 +402,7 @@ export class AgentRunner {
         this.idleHelper(conversation.id);
         try { pruneFiles(this.filesDir(), AGENT_FILES_MAX_BYTES); } catch {}
       });
-    this.active.set(conversation.id, { controller, done });
+    this.active.set(conversation.id, { conversation, controller, done });
     return structuredClone(conversation);
   }
 
@@ -393,7 +453,7 @@ export class AgentRunner {
       const available = [...(await tools.listTools()).filter((tool) => !HIDDEN_TOOLS.has(tool.name)), ...LOCAL_TOOLS];
       compact(conversation.messages);
       const result = await chat({
-        messages: [{ role: "system", content: `${AGENT_SYSTEM_PROMPT}\n- You can upload files the user names in this chat, or files inside ${this.filesDir()}; files the browser downloads are saved there too.` }, ...conversation.messages],
+        messages: [{ role: "system", content: `${AGENT_SYSTEM_PROMPT}\n- You can upload files the user names in this chat, or files inside ${this.filesDir()}; files the browser downloads are saved there too.` }, ...conversation.messages.map(wireMessage)],
         tools: available.map((tool) => ({
           type: "function",
           function: {
@@ -556,10 +616,41 @@ export function pruneFiles(dir: string, maxBytes: number): void {
   }
 }
 
-function cleanPrompt(prompt: unknown): string {
+function cleanTitle(title: unknown): string {
+  return typeof title === "string" ? title.replace(/\s+/g, " ").trim().slice(0, AGENT_TITLE_MAX_CHARS) : "";
+}
+
+/** One user message: text, images, or both. */
+function userMessage(prompt: unknown, images: unknown): AgentMessage {
+  const attached = cleanImages(images);
   const text = typeof prompt === "string" ? prompt.trim() : "";
-  if (!text) throw new AgentError("Write what the agent should do");
-  return text;
+  if (!text && !attached.length) throw new AgentError("Write what the agent should do");
+  return { role: "user", content: text, ...(attached.length ? { images: attached } : {}) };
+}
+
+function cleanImages(images: unknown): string[] {
+  if (images === undefined || images === null) return [];
+  if (!Array.isArray(images) || images.length > AGENT_MAX_IMAGES) throw new AgentError(`Attach up to ${AGENT_MAX_IMAGES} images`);
+  for (const image of images) {
+    if (typeof image !== "string" || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(image)) {
+      throw new AgentError("Attach PNG, JPEG, WebP or GIF images");
+    }
+    if (image.length > AGENT_IMAGE_MAX_CHARS) throw new AgentError("An attached image is too large", 413);
+  }
+  return images;
+}
+
+/** OpenAI vision format: a user message with images becomes a text part followed by image parts. */
+export function wireMessage(message: AgentMessage): AgentWireMessage {
+  const { images, ...rest } = message;
+  if (!images?.length) return rest;
+  return {
+    ...rest,
+    content: [
+      ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
+      ...images.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+    ],
+  };
 }
 
 /** Drops old tool output in one step when the transcript grows large, so later requests reuse a stable prefix. */
@@ -715,6 +806,43 @@ export function ownModelChat(
     const message = body?.choices?.[0]?.message;
     if (!message) throw new AgentError("Your model server sent no answer", 502);
     return { message };
+  };
+}
+
+const AUDIO_EXTENSIONS: Record<string, string> = { "audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/flac": "flac" };
+
+/** OpenAI-compatible speech-to-text (`/audio/transcriptions`) on the user's own server: OpenAI, Groq, LocalAI, Speaches... */
+export function ownModelTranscribe(
+  settings: { baseUrl: string; model: string; apiKey?: string },
+  fetchFn: typeof fetch = fetch,
+): AgentTranscribe {
+  return async (audio) => {
+    const form = new FormData();
+    form.append("file", new Blob([audio.bytes as Uint8Array<ArrayBuffer>], { type: audio.mime }), `speech.${AUDIO_EXTENSIONS[audio.mime] ?? "webm"}`);
+    form.append("model", settings.model);
+    const language = audio.language?.split("-")[0]?.toLowerCase();
+    if (language && /^[a-z]{2,3}$/.test(language)) form.append("language", language);
+    // Whisper writes Chinese in Simplified characters unless the prompt shows Traditional ones.
+    if (/^zh-(tw|hk|mo|hant)\b/i.test(audio.language ?? "")) form.append("prompt", "以下是繁體中文的句子。");
+    let response: Response;
+    try {
+      response = await fetchFn(`${settings.baseUrl}/audio/transcriptions`, {
+        method: "POST",
+        headers: settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {},
+        body: form,
+      });
+    } catch {
+      throw new AgentError(`Your model server at ${settings.baseUrl} did not answer`, 502);
+    }
+    const body = await response.json().catch(() => undefined) as any;
+    if (!response.ok) {
+      const detail = typeof body?.error === "string" ? body.error : body?.error?.message;
+      throw new AgentError(response.status === 404
+        ? `Your model server at ${settings.baseUrl} has no speech-to-text endpoint`
+        : `Your model server answered ${response.status}${detail ? `: ${String(detail).slice(0, 300)}` : ""}`, 502);
+    }
+    if (typeof body?.text !== "string") throw new AgentError("Your model server sent no transcript", 502);
+    return body.text;
   };
 }
 

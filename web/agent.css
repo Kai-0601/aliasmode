@@ -36,10 +36,22 @@
   display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
   color: var(--muted); background: inherit; border: 0; border-radius: var(--r-xs); opacity: 0;
 }
-.agent-chats li:hover .agent-chat-del, .agent-chat-del:focus-visible { opacity: 1; }
-.agent-chats li:hover .agent-chat-open, .agent-chats li:focus-within .agent-chat-open { padding-right: 34px; }
+.agent-chat-rename {
+  position: absolute; top: 50%; right: 32px; transform: translateY(-50%);
+  display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
+  color: var(--muted); background: inherit; border: 0; border-radius: var(--r-xs); opacity: 0;
+}
+.agent-chats li:hover .agent-chat-del, .agent-chat-del:focus-visible,
+.agent-chats li:hover .agent-chat-rename, .agent-chat-rename:focus-visible { opacity: 1; }
+.agent-chats li:hover .agent-chat-open, .agent-chats li:focus-within .agent-chat-open { padding-right: 62px; }
 .agent-chats li:hover .agent-chat-open > :not(.agent-chat-title) { display: none; }
 .agent-chat-del:hover { color: var(--danger-ink); background: var(--danger-soft); }
+.agent-chat-rename:hover { color: var(--ink); background: var(--surface-active); }
+.agent-chat-name {
+  width: 100%; min-width: 0; padding: 6px 9px; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm); outline: none; font-size: 13px;
+}
+.agent-chat-name:focus { border-color: var(--accent-fill); }
 .agent-chats-empty { margin: 0; padding: 14px 10px; color: var(--faint); font-size: 12.5px; }
 
 .agent-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
@@ -95,7 +107,9 @@
 .agent-empty .agent-notice { width: 100%; margin: 20px 0 0; text-align: left; }
 
 /* Turns */
-.agent-turn.user { display: flex; justify-content: flex-end; }
+.agent-turn.user { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.agent-turn-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: min(80%, 600px); }
+.agent-turn-images img { max-width: 220px; max-height: 220px; border: 1px solid var(--line-soft); border-radius: 14px; object-fit: cover; }
 .agent-bubble {
   max-width: min(80%, 600px); padding: 10px 16px; border-radius: 20px;
   color: var(--ink); background: var(--surface-hover);
@@ -212,6 +226,26 @@
   font-size: 14.5px; line-height: 22px;
 }
 .agent-composer textarea::placeholder { color: var(--faint); }
+.agent-composer { flex-wrap: wrap; }
+.agent-attachments { display: flex; flex-wrap: wrap; gap: 8px; flex: 0 0 100%; margin: 0; padding: 4px 0 2px; list-style: none; }
+.agent-attachments li { position: relative; }
+.agent-attachments img { display: block; width: 64px; height: 64px; border: 1px solid var(--line-soft); border-radius: 12px; object-fit: cover; }
+.agent-attachments button {
+  position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
+  color: var(--surface); background: var(--ink); border: 0; border-radius: 50%;
+}
+.agent-tool {
+  display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; padding: 0;
+  color: var(--muted); background: none; border: 0; border-radius: 50%;
+  transition: background .12s var(--ease), color .12s var(--ease);
+}
+.agent-tool .icon { width: 18px; height: 18px; }
+.agent-tool:hover:not(:disabled) { color: var(--ink); background: var(--surface-hover); }
+.agent-tool:disabled { color: var(--faint); }
+.agent-tool.live { color: var(--danger-ink); background: var(--danger-soft); animation: agent-listening 1.4s var(--ease) infinite; }
+@keyframes agent-listening { 50% { box-shadow: 0 0 0 5px var(--danger-soft); } }
+@media (prefers-reduced-motion: reduce) { .agent-tool.live { animation: none; } }
+.agent-composer .agent-tool + .agent-tool, .agent-composer .agent-tool + .agent-send { margin-left: -6px; }
 .agent-send {
   display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; padding: 0;
   color: var(--on-fill); background: var(--accent-fill); border: 0; border-radius: 50%;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { useTranslation } from "./i18n.tsx";
 import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
@@ -7,11 +7,13 @@ import {
   fetchAgent,
   fetchAgentConversation,
   fetchAgentUsage,
+  renameAgentConversation,
   resumeAgentConversation,
   saveAgentSettings,
   sendAgentMessage,
   startAgentConversation,
   stopAgentConversation,
+  transcribeAgentAudio,
   type AgentConversation,
   type AgentConversationSummary,
   type AgentMessage,
@@ -22,6 +24,11 @@ import type { AiUsageResponse, GetWalletResponse } from "../contracts/cloud-v1.t
 const POLL_MS = 1500;
 const STEP_TEXT_MAX = 2000;
 const DAY_MS = 86_400_000;
+/** The same limits as AGENT_MAX_IMAGES and AGENT_IMAGE_MAX_CHARS in agent-runner.ts. */
+const MAX_IMAGES = 4;
+const IMAGE_MAX_CHARS = 4_000_000;
+/** Vision models scale larger images down themselves, so a longer edge only costs upload size. */
+const IMAGE_MAX_EDGE = 1568;
 
 type Translate = (source: string, values?: Record<string, string | number>) => string;
 
@@ -53,6 +60,9 @@ const GLYPHS = {
   mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 7l9 6 9-6" /></>,
   shield: <><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></>,
   trend: <><path d="M3 17l6-6 4 4 8-8" /><path d="M15 7h6v6" /></>,
+  pencil: <path d="M4 20h4L19.5 8.5a2.1 2.1 0 00-3-3L5 17z" />,
+  image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.8" /><path d="M21 16l-5-5-8 8" /></>,
+  mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" /></>,
 } as const;
 
 type GlyphName = keyof typeof GLYPHS;
@@ -152,14 +162,17 @@ export function describeStep(step: { name: string; args: string }, t: Translate)
 }
 
 export interface AgentStep { id: string; name: string; args: string; result?: string }
-export type AgentTurn = { role: "user"; text: string } | { role: "agent"; steps: AgentStep[]; texts: string[] };
+export type AgentTurn = { role: "user"; text: string; images?: string[] } | { role: "agent"; steps: AgentStep[]; texts: string[] };
 
 /** Groups the transcript: each user message, then one agent turn with its tool steps and its text. */
 export function agentTurns(messages: AgentMessage[]): AgentTurn[] {
   const turns: AgentTurn[] = [];
   const steps = new Map<string, AgentStep>();
   for (const message of messages) {
-    if (message.role === "user") { turns.push({ role: "user", text: message.content ?? "" }); continue; }
+    if (message.role === "user") {
+      turns.push({ role: "user", text: message.content ?? "", ...(message.images?.length ? { images: message.images } : {}) });
+      continue;
+    }
     if (message.role === "tool") {
       const step = steps.get(message.tool_call_id ?? "");
       if (step) step.result = message.content ?? "";
@@ -188,6 +201,135 @@ export function groupConversations<T extends { updatedAt: string }>(items: T[], 
     groups[time >= today ? 0 : time >= today - 7 * DAY_MS ? 1 : 2]!.items.push(item);
   }
   return groups.filter((group) => group.items.length > 0);
+}
+
+/** The size of an image scaled to fit a square of `max` pixels; small images keep their size. */
+export function fitWithin(width: number, height: number, max: number): { width: number; height: number } {
+  const scale = Math.min(1, max / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+/** An image file as a data URL the agent accepts: scaled down, PNG when it started as one, else JPEG. */
+async function imageDataUrl(file: Blob): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  ({ width: canvas.width, height: canvas.height } = fitWithin(bitmap.width, bitmap.height, IMAGE_MAX_EDGE));
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const url = file.type === "image/png" ? canvas.toDataURL("image/png") : "";
+  return url && url.length <= IMAGE_MAX_CHARS ? url : canvas.toDataURL("image/jpeg", 0.85);
+}
+
+/** Dictated text goes after the draft, with a space only between Latin words. */
+export function appendDictation(draft: string, spoken: string): string {
+  const text = spoken.trim();
+  if (!text) return draft;
+  return `${draft}${draft && !/\s$/.test(draft) && /^[\x21-\x7e]/.test(text) && /[\x21-\x7e]$/.test(draft) ? " " : ""}${text}`;
+}
+
+function blobBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** The webview's speech recognition answered that it has no service; later tries go straight to recording. */
+let speechServiceMissing = false;
+
+/**
+ * Voice input for the composer. The webview's own speech recognition is used where it works;
+ * where it has no speech service (the Windows webview), the recording goes to the user's own
+ * model server for speech-to-text.
+ */
+function useDictation({ language, canTranscribe, onText, onError }: {
+  language: string;
+  /** The user's own model server is set up, so a recording can be turned into text. */
+  canTranscribe: boolean;
+  onText: (text: string) => void;
+  onError: (message: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [state, setState] = useState<"idle" | "listening" | "transcribing">("idle");
+  const stopRef = useRef<(() => void) | null>(null);
+  const live = useRef(true);
+  const handlers = useRef({ onText, onError });
+  handlers.current = { onText, onError };
+  useEffect(() => () => { live.current = false; stopRef.current?.(); }, []);
+
+  const finish = () => { stopRef.current = null; if (live.current) setState("idle"); };
+  const fail = (message: string) => { finish(); if (live.current) handlers.current.onError(message); };
+
+  const record = async () => {
+    if (!canTranscribe) return fail(t("Voice input needs your own model server with a speech-to-text endpoint. Set it up in the model menu."));
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return fail(t("Voice input is not available here."));
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (failure) {
+      return fail((failure as DOMException)?.name === "NotFoundError" ? t("No microphone was found.") : t("Microphone access was denied."));
+    }
+    const recorder = new MediaRecorder(stream);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((track) => track.stop());
+      stopRef.current = null;
+      if (!live.current || !chunks.length) return finish();
+      setState("transcribing");
+      try {
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        handlers.current.onText(await transcribeAgentAudio(await blobBase64(blob), blob.type, language));
+        finish();
+      } catch (failure) {
+        fail(failure instanceof Error ? failure.message : String(failure));
+      }
+    };
+    stopRef.current = () => { if (recorder.state !== "inactive") recorder.stop(); };
+    recorder.start();
+    if (live.current) setState("listening"); else stopRef.current();
+  };
+
+  const start = () => {
+    const Recognition = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
+    if (!Recognition || speechServiceMissing) return void record();
+    const recognition = new Recognition();
+    recognition.lang = language;
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.onresult = (event: any) => {
+      for (let index = event.resultIndex; index < event.results.length; index++) {
+        if (event.results[index].isFinal) handlers.current.onText(event.results[index][0].transcript);
+      }
+    };
+    recognition.onerror = (event: any) => {
+      recognition.onend = null;
+      if (event.error === "network" || event.error === "service-not-allowed" || event.error === "language-not-supported") {
+        speechServiceMissing = true;
+        stopRef.current = null;
+        void record();
+      } else if (event.error === "not-allowed") fail(t("Microphone access was denied."));
+      else if (event.error === "audio-capture") fail(t("No microphone was found."));
+      else finish();
+    };
+    recognition.onend = finish;
+    stopRef.current = () => recognition.stop();
+    setState("listening");
+    try { recognition.start(); } catch { stopRef.current = null; void record(); }
+  };
+
+  return {
+    state,
+    toggle: () => {
+      if (state === "listening") stopRef.current?.();
+      else if (state === "idle") start();
+    },
+  };
 }
 
 /** Close a popover on an outside click or Escape. */
@@ -221,6 +363,7 @@ function useAgentController(visible: boolean) {
   const [conversation, setConversation] = useState<AgentConversation | null>(null);
   const [usage, setUsage] = useState<AiUsageResponse | null>(null);
   const [composer, setComposer] = useState("");
+  const [images, setImages] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState(0);
@@ -285,13 +428,32 @@ function useAgentController(visible: boolean) {
   };
   const newChat = (text = "") => {
     selectedRef.current = null;
-    setSelectedId(null); setConversation(null); setError(null); setComposer(text);
+    setSelectedId(null); setConversation(null); setError(null); setComposer(text); setImages([]);
     focus();
   };
   const running = conversation?.status === "running";
   return {
-    settings, setSettings, conversations, selectedId, conversation, usage, loadUsage, composer, setComposer, busy, error,
-    focusKey, focus, running, anyRunning, open, newChat,
+    settings, setSettings, conversations, selectedId, conversation, usage, loadUsage, composer, setComposer, busy, error, setError,
+    focusKey, focus, running, anyRunning, open, newChat, images,
+    removeImage: (index: number) => setImages((list) => list.filter((_, at) => at !== index)),
+    /** Adds image files to the draft; `tooMany` and `unreadable` are the messages for a refused file. */
+    attach: (files: Blob[], tooMany: string, unreadable: string) => {
+      if (!files.length) return;
+      setError(null);
+      void Promise.allSettled(files.map(imageDataUrl)).then((results) => {
+        const added = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+        if (added.length < results.length) setError(unreadable);
+        setImages((list) => {
+          if (list.length + added.length > MAX_IMAGES) setError(tooMany);
+          return [...list, ...added].slice(0, MAX_IMAGES);
+        });
+      });
+    },
+    rename: (id: string, title: string) => void act(async () => {
+      const next = await renameAgentConversation(id, title);
+      setConversations((list) => list.map((item) => item.id === id ? { ...item, title: next.title } : item));
+      setConversation((current) => current?.id === id ? { ...current, title: next.title } : current);
+    }),
     remove: (id: string, question: string) => {
       if (!confirm(question)) return;
       void act(async () => {
@@ -302,10 +464,10 @@ function useAgentController(visible: boolean) {
     },
     send: () => {
       const prompt = composer.trim();
-      if (!prompt || busy || running) return;
+      if ((!prompt && !images.length) || busy || running) return;
       void act(async () => {
-        show(conversation ? await sendAgentMessage(conversation.id, prompt) : await startAgentConversation(prompt));
-        setComposer("");
+        show(conversation ? await sendAgentMessage(conversation.id, prompt, images) : await startAgentConversation(prompt, images));
+        setComposer(""); setImages([]);
       });
     },
     /** Starts a new chat with this prompt and sends it. */
@@ -404,6 +566,13 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
 
 function ChatList({ agent, onPicked }: { agent: Agent; onPicked?: () => void }) {
   const { t } = useTranslation();
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
+  const saveName = () => {
+    if (!editing) return;
+    const title = editing.title.trim();
+    if (title && title !== agent.conversations.find((item) => item.id === editing.id)?.title) agent.rename(editing.id, title);
+    setEditing(null);
+  };
   if (!agent.conversations.length) return <p className="agent-chats-empty">{t("Your chats appear here.")}</p>;
   return <div className="agent-chats">
     {groupConversations(agent.conversations).map((group) => <section key={group.label}>
@@ -411,6 +580,17 @@ function ChatList({ agent, onPicked }: { agent: Agent; onPicked?: () => void }) 
       <ul>
         {group.items.map((item) => {
           const current = item.id === agent.selectedId;
+          if (editing?.id === item.id) return <li key={item.id} className={current ? "active" : undefined}>
+            <input className="agent-chat-name" autoFocus value={editing.title} maxLength={80} aria-label={t("Chat name")}
+              onFocus={(event) => event.target.select()}
+              onChange={(event) => setEditing({ id: item.id, title: event.target.value })}
+              onBlur={saveName}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter") { event.preventDefault(); saveName(); }
+                else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setEditing(null); }
+              }} />
+          </li>;
           return <li key={item.id} className={current ? "active" : undefined}>
             <button type="button" className="agent-chat-open" title={item.title} aria-current={current ? "true" : undefined}
               onClick={() => { agent.open(item.id); onPicked?.(); }}>
@@ -419,6 +599,8 @@ function ChatList({ agent, onPicked }: { agent: Agent; onPicked?: () => void }) 
                 ? <span className="agent-spinner" role="img" aria-label={t("Working…")} />
                 : item.status !== "idle" && <span className="agent-dot" data-status={item.status} aria-hidden="true" />}
             </button>
+            <button type="button" className="agent-chat-rename" title={t("Rename")} aria-label={t("Rename chat {title}", { title: item.title })}
+              onClick={() => setEditing({ id: item.id, title: item.title })}><Glyph name="pencil" className="sm" /></button>
             <button type="button" className="agent-chat-del" title={t("Delete")} aria-label={t("Delete chat {title}", { title: item.title })}
               onClick={() => agent.remove(item.id, t("Delete this chat?"))}><Glyph name="trash" className="sm" /></button>
           </li>;
@@ -456,7 +638,22 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const [away, setAway] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const stick = useRef(true);
+  const dictation = useDictation({
+    language,
+    canTranscribe: agent.settings?.source === "own",
+    onText: (text) => agent.setComposer((draft) => appendDictation(draft, text)),
+    onError: agent.setError,
+  });
+  const attach = (files: Blob[]) => agent.attach(files.filter((file) => file.type.startsWith("image/")),
+    t("Attach up to {count} images.", { count: MAX_IMAGES }), t("This image could not be read."));
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    attach(files);
+  };
   const { settings, conversation, usage, busy, running } = agent;
 
   const toBottom = (smooth = false) => {
@@ -542,7 +739,10 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
         </div> : <>
           {cloudCard}
           {turns.map((turn, index) => turn.role === "user"
-            ? <div key={index} className="agent-turn user"><div className="agent-bubble">{turn.text}</div></div>
+            ? <div key={index} className="agent-turn user">
+              {turn.images && <div className="agent-turn-images">{turn.images.map((src, at) => <img key={at} src={src} alt={t("Attached image")} />)}</div>}
+              {turn.text && <div className="agent-bubble">{turn.text}</div>}
+            </div>
             : <AgentReply key={index} turn={turn} live={running && index === turns.length - 1} />)}
           {conversation?.status === "error" && <div className="agent-notice danger" role="alert">
             <span className="agent-notice-icon"><Glyph name="alert" /></span>
@@ -575,11 +775,27 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
       {agent.error && <div className="agent-error" role="alert"><Glyph name="alert" className="sm" />{agent.error}</div>}
       <form className="agent-composer" onSubmit={(event) => { event.preventDefault(); send(); }}
         onMouseDown={(event) => { if (event.target === event.currentTarget) { event.preventDefault(); composerRef.current?.focus(); } }}>
-        <textarea ref={composerRef} rows={1} value={agent.composer} aria-label={t("Message to the agent")} placeholder={t("Message the agent…")}
-          onChange={(event) => agent.setComposer(event.target.value)} onKeyDown={onComposerKey} />
+        {agent.images.length > 0 && <ul className="agent-attachments">
+          {agent.images.map((src, index) => <li key={index}>
+            <img src={src} alt={t("Attached image")} />
+            <button type="button" title={t("Remove image")} aria-label={t("Remove image")} onClick={() => agent.removeImage(index)}><Glyph name="close" className="sm" /></button>
+          </li>)}
+        </ul>}
+        <textarea ref={composerRef} rows={1} value={agent.composer} aria-label={t("Message to the agent")}
+          placeholder={dictation.state === "listening" ? t("Listening…") : dictation.state === "transcribing" ? t("Transcribing…") : t("Message the agent…")}
+          onChange={(event) => agent.setComposer(event.target.value)} onKeyDown={onComposerKey} onPaste={onPaste} />
+        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden
+          onChange={(event) => { attach([...(event.target.files ?? [])]); event.target.value = ""; }} />
+        <button type="button" className="agent-tool" title={t("Attach images")} aria-label={t("Attach images")}
+          disabled={agent.images.length >= MAX_IMAGES} onClick={() => fileRef.current?.click()}><Glyph name="image" /></button>
+        <button type="button" className={`agent-tool${dictation.state === "listening" ? " live" : ""}`} aria-pressed={dictation.state === "listening"}
+          title={dictation.state === "listening" ? t("Stop voice input") : t("Voice input")} aria-label={dictation.state === "listening" ? t("Stop voice input") : t("Voice input")}
+          disabled={dictation.state === "transcribing"} onClick={dictation.toggle}>
+          {dictation.state === "transcribing" ? <span className="agent-spinner" /> : <Glyph name="mic" />}
+        </button>
         {running
           ? <button type="button" className="agent-send stop" title={t("Stop")} aria-label={t("Stop")} disabled={busy} onClick={agent.stop}><Glyph name="stop" /></button>
-          : <button type="submit" className="agent-send" title={t("Send")} aria-label={t("Send")} disabled={!agent.composer.trim() || busy}><Glyph name="arrowUp" /></button>}
+          : <button type="submit" className="agent-send" title={t("Send")} aria-label={t("Send")} disabled={(!agent.composer.trim() && !agent.images.length) || busy}><Glyph name="arrowUp" /></button>}
       </form>
       {compact ? <div className="agent-footnote">
         <div className="agent-footnote-row">{model}<span className="spacer" />{cost}</div>
@@ -678,12 +894,13 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
   const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
   const [model, setModel] = useState(settings.model);
   const [apiKey, setApiKey] = useState("");
+  const [speechModel, setSpeechModel] = useState(settings.speechModel);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = async (key: string | undefined) => {
     setBusy(true); setError(null);
     try {
-      onSaved(await saveAgentSettings(source === "own" ? { source, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: key } : { source }));
+      onSaved(await saveAgentSettings(source === "own" ? { source, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: key, speechModel: speechModel.trim() } : { source }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
@@ -703,6 +920,7 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
       <label className="fld"><span>{t("Server URL")}</span><input className="input" value={baseUrl} placeholder="http://localhost:11434/v1" onChange={(event) => setBaseUrl(event.target.value)} /></label>
       <label className="fld"><span>{t("Model")}</span><input className="input" value={model} placeholder="llama3.1" onChange={(event) => setModel(event.target.value)} /></label>
       <label className="fld"><span>{t("API key")}</span><input className="input" type="password" autoComplete="off" value={apiKey} placeholder={settings.hasKey ? t("Saved. Leave blank to keep it.") : t("Optional")} onChange={(event) => setApiKey(event.target.value)} /></label>
+      <label className="fld"><span>{t("Speech-to-text model")}</span><input className="input" value={speechModel} placeholder="whisper-1" title={t("For voice input. Leave blank for whisper-1.")} onChange={(event) => setSpeechModel(event.target.value)} /></label>
       {settings.hasKey && <button type="button" className="agent-link agent-remove-key" disabled={busy} onClick={() => void save("")}>{t("Remove saved key")}</button>}
     </div>}
     <p className="agent-settings-hint">{t("Page content the agent reads is sent to the model you choose.")}</p>

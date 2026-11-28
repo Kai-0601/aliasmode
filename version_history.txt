@@ -1,0 +1,13 @@
+v0.1.0-beta.76-fork.1  2026-11-28
+摘要：Fork 自 aliasmode/aliasmode（基準 Commit abf92df，v0.1.0-beta.76 之後 5 筆），新增臺灣繁體中文介面與智慧體聊天的圖片上傳、語音輸入、對話重新命名。
+Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features）。
+主要新增：
+- web/locales/zh-TW.json：涵蓋 web 原始碼所有 t() 字串（含上游 zh-CN 尚未翻譯的 25 筆），採臺灣用語；系統語言為 zh-TW／zh-Hant／zh-HK／zh-MO 時自動選用。
+- scripts/sync-zh-tw.py：上游新增字串後補齊 zh-TW 缺少的鍵（不覆寫既有翻譯），--check 可檢查缺漏與佔位符。
+- 智慧體圖片上傳：每則訊息最多 4 張（PNG／JPEG／WebP／GIF），可選檔或貼上，送出前縮到長邊 1568px；以 OpenAI image_url 格式送給模型。
+- 智慧體語音輸入：優先使用 WebView 內建語音辨識；無語音服務時改為錄音並送到自有模型伺服器的 /audio/transcriptions（模型選單可設定語音轉文字模型，預設 whisper-1）。
+- 智慧體對話重新命名：聊天清單每列新增重新命名按鈕；執行中的對話也可改名，且不改變排序。
+- 將模式切換對話框、帳戶按鈕、群組篩選等原本寫死的英文字串改為可翻譯。
+程式碼變化：agent-runner.ts、ui.ts、web.ts、web/agent.tsx、web/agent.css、web/api.ts、web/app.tsx、web/i18n.tsx、web/locales/*，及對應測試。
+驗證：bunx tsc --noEmit 通過；UI／i18n／智慧體相關測試（web/、agent-runner、dashboard-ui、ui）425 項全數通過；逐檔執行全部 109 個測試檔：2,148 通過、30 略過、1 失敗（proxy-check.test.ts），另有 4 個未修改的逾時類測試檔在本機卡住（cloud-client、hub-client、playwright-patch、supabase-auth），兩者皆不匯入本次變更的檔案；以本機模擬模型伺服器在瀏覽器實測繁中介面、圖片上傳、重新命名與轉錄路由。
+限制：未以真實麥克風實測語音輸入；AliasMode AI（雲端模型）是否接受圖片取決於雲端服務，未驗證；未建置或安裝桌面版。

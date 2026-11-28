@@ -1256,20 +1256,29 @@ export async function fetchAgentUsage(): Promise<AiUsageResponse | null> {
   return (await agentRequest("/ui/api/agent/usage")).usage ?? null;
 }
 
-export async function saveAgentSettings(input: { source: "aliasmode" | "own"; baseUrl?: string; model?: string; apiKey?: string }): Promise<AgentSettingsView> {
+export async function saveAgentSettings(input: { source: "aliasmode" | "own"; baseUrl?: string; model?: string; apiKey?: string; speechModel?: string }): Promise<AgentSettingsView> {
   return (await agentRequest("/ui/api/agent/settings", { method: "POST", body: JSON.stringify(input) })).settings;
 }
 
-export async function startAgentConversation(prompt: string): Promise<AgentConversation> {
-  return (await agentRequest("/ui/api/agent/conversations", { method: "POST", body: JSON.stringify({ prompt }) })).conversation;
+export async function startAgentConversation(prompt: string, images: string[] = []): Promise<AgentConversation> {
+  return (await agentRequest("/ui/api/agent/conversations", { method: "POST", body: JSON.stringify({ prompt, images }) })).conversation;
 }
 
 export async function fetchAgentConversation(id: string): Promise<AgentConversation> {
   return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}`)).conversation;
 }
 
-export async function sendAgentMessage(id: string, prompt: string): Promise<AgentConversation> {
-  return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify({ prompt }) })).conversation;
+export async function sendAgentMessage(id: string, prompt: string, images: string[] = []): Promise<AgentConversation> {
+  return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify({ prompt, images }) })).conversation;
+}
+
+export async function renameAgentConversation(id: string, title: string): Promise<AgentConversationSummary> {
+  return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}/title`, { method: "POST", body: JSON.stringify({ title }) })).conversation;
+}
+
+/** Voice input: `audio` is the recording in base64. */
+export async function transcribeAgentAudio(audio: string, mime: string, language: string): Promise<string> {
+  return String((await agentRequest("/ui/api/agent/transcribe", { method: "POST", body: JSON.stringify({ audio, mime, language }) })).text ?? "");
 }
 
 export async function resumeAgentConversation(id: string): Promise<AgentConversation> {

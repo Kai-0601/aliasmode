@@ -4,15 +4,21 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, uti
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
+  AGENT_AUDIO_MAX_BYTES,
+  AGENT_IMAGE_MAX_CHARS,
   AGENT_MAX_CONVERSATIONS,
+  AGENT_MAX_IMAGES,
   AgentRunner,
   McpHelperSession,
   TOOL_RESULT_MAX_CHARS,
   cloudChat,
   compact,
   ownModelChat,
+  ownModelTranscribe,
+  wireMessage,
   pruneFiles,
   type AgentChat,
+  type AgentChatRequest,
   type AgentConversation,
   type AgentMessage,
   type AgentRunnerOptions,
@@ -344,7 +350,7 @@ describe("AgentRunner", () => {
     const { agent, root } = runner(async () => ({ message: { role: "assistant", content: "ok" } }));
     expect(() => agent.saveSettings({ source: "own", baseUrl: "localhost:11434", model: "qwen" })).toThrow("model server URL");
     const view = agent.saveSettings({ source: "own", baseUrl: "http://localhost:11434/v1/", model: "qwen3", apiKey: "secret" });
-    expect(view).toEqual({ source: "own", baseUrl: "http://localhost:11434/v1", model: "qwen3", hasKey: true });
+    expect(view).toEqual({ source: "own", baseUrl: "http://localhost:11434/v1", model: "qwen3", hasKey: true, speechModel: "" });
     expect(JSON.stringify(view)).not.toContain("secret");
     if (process.platform !== "win32") expect(statSync(join(root, "agent", "settings.json")).mode & 0o777).toBe(0o600);
     expect(agent.saveSettings({ source: "aliasmode" }).hasKey).toBe(true);
@@ -367,6 +373,135 @@ describe("AgentRunner", () => {
     expect(() => agent.start("hi")).toThrow("paused");
     resume();
     expect(() => agent.start("hi")).not.toThrow();
+  });
+});
+
+const PNG = "data:image/png;base64,iVBORw0KGgo=";
+
+describe("images", () => {
+  test("attached images reach the model as image parts and stay on the saved message", async () => {
+    const requests: AgentChatRequest[] = [];
+    const { agent } = runner(async (request) => { requests.push(structuredClone(request)); return { message: { role: "assistant", content: "A cat." } }; });
+    const started = agent.start("What is this?", [PNG]);
+    const done = await settled(agent, started.id);
+    expect(done.messages[0]).toEqual({ role: "user", content: "What is this?", images: [PNG] });
+    expect(requests[0]!.messages[1]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: "What is this?" }, { type: "image_url", image_url: { url: PNG } }],
+    });
+    agent.send(started.id, "", [PNG, PNG]);
+    const again = await settled(agent, started.id);
+    expect(again.messages[2]).toEqual({ role: "user", content: "", images: [PNG, PNG] });
+    expect((requests[1]!.messages[3] as any).content).toEqual([{ type: "image_url", image_url: { url: PNG } }, { type: "image_url", image_url: { url: PNG } }]);
+  });
+
+  test("a chat that starts with only an image is named Image, and text-only messages stay plain strings", async () => {
+    const { agent } = runner(async () => ({ message: { role: "assistant", content: "ok" } }));
+    expect(agent.start("", [PNG]).title).toBe("Image");
+    expect(wireMessage({ role: "user", content: "hi" })).toEqual({ role: "user", content: "hi" });
+    expect(wireMessage({ role: "user", content: "hi", images: [] })).toEqual({ role: "user", content: "hi" });
+  });
+
+  test("refuses other files, too many images, oversized images and an empty message", () => {
+    const { agent } = runner(async () => ({ message: { role: "assistant", content: "ok" } }));
+    expect(() => agent.start("x", ["data:text/html;base64,PGI+"])).toThrow("PNG, JPEG, WebP or GIF");
+    expect(() => agent.start("x", ["https://example.com/a.png"])).toThrow("PNG, JPEG, WebP or GIF");
+    expect(() => agent.start("x", "nope")).toThrow(`up to ${AGENT_MAX_IMAGES} images`);
+    expect(() => agent.start("x", Array(AGENT_MAX_IMAGES + 1).fill(PNG))).toThrow(`up to ${AGENT_MAX_IMAGES} images`);
+    expect(() => agent.start("x", [`data:image/png;base64,${"A".repeat(AGENT_IMAGE_MAX_CHARS)}`])).toThrow("too large");
+    expect(() => agent.start("  ", [])).toThrow("Write what the agent should do");
+    expect(agent.list()).toHaveLength(0);
+  });
+});
+
+describe("rename", () => {
+  test("renames a chat without moving it in the history, and refuses an empty name", async () => {
+    const { agent } = runner(async () => ({ message: { role: "assistant", content: "ok" } }));
+    const done = await settled(agent, agent.start("Open profile A").id);
+    const summary = agent.rename(done.id, `  Morning   routine ${"x".repeat(100)} `);
+    expect(summary.title).toBe(`Morning routine ${"x".repeat(100)}`.slice(0, 80));
+    expect(summary).not.toHaveProperty("messages");
+    const saved = agent.get(done.id);
+    expect(saved.title).toBe(summary.title);
+    expect(saved.updatedAt).toBe(done.updatedAt);
+    expect(saved.messages).toEqual(done.messages);
+    expect(() => agent.rename(done.id, "   ")).toThrow("Enter a name");
+    expect(() => agent.rename(done.id, 5)).toThrow("Enter a name");
+    expect(() => agent.rename("not-a-uuid", "x")).toThrow("Unknown conversation");
+  });
+
+  test("a name given while the agent is working survives the end of the run", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { agent } = runner(async () => { await gate; return { message: { role: "assistant", content: "Done." } }; });
+    const started = agent.start("Long task");
+    expect(agent.rename(started.id, "Renamed").status).toBe("running");
+    expect(agent.list()[0]!.title).toBe("Renamed");
+    release();
+    const done = await settled(agent, started.id);
+    expect(done.title).toBe("Renamed");
+    expect(done.messages.at(-1)?.content).toBe("Done.");
+  });
+});
+
+describe("voice input", () => {
+  const audio = { audio: Buffer.from("speech").toString("base64"), mime: "audio/webm;codecs=opus", language: "zh-TW" };
+
+  test("needs the user's own model server and a real recording", async () => {
+    const { agent } = runner(async () => ({ message: { role: "assistant", content: "ok" } }), { ownTranscribe: () => async () => "never" });
+    await expect(agent.transcribe(audio)).rejects.toThrow("own model server");
+    agent.saveSettings({ source: "own", baseUrl: "http://localhost:8000/v1", model: "m" });
+    await expect(agent.transcribe({ ...audio, audio: "" })).rejects.toThrow("audio recording");
+    await expect(agent.transcribe({ ...audio, mime: "text/html" })).rejects.toThrow("audio recording");
+    await expect(agent.transcribe({ ...audio, audio: "A".repeat(Math.ceil(AGENT_AUDIO_MAX_BYTES / 3) * 4 + 4) })).rejects.toThrow("too long");
+  });
+
+  test("sends the recording to the saved speech model, whisper-1 by default", async () => {
+    const seen: any[] = [];
+    const { agent } = runner(async () => ({ message: { role: "assistant", content: "ok" } }), {
+      ownTranscribe: (settings) => async (recording) => { seen.push({ settings, recording }); return "  開啟設定檔 A \n"; },
+    });
+    agent.saveSettings({ source: "own", baseUrl: "http://localhost:8000/v1", model: "m", apiKey: "k" });
+    expect(await agent.transcribe(audio)).toBe("開啟設定檔 A");
+    expect(seen[0].settings).toEqual({ baseUrl: "http://localhost:8000/v1", model: "whisper-1", apiKey: "k" });
+    expect(seen[0].recording.mime).toBe("audio/webm");
+    expect(seen[0].recording.language).toBe("zh-TW");
+    expect(Buffer.from(seen[0].recording.bytes).toString()).toBe("speech");
+    expect(agent.saveSettings({ source: "own", speechModel: " whisper-large-v3 " }).speechModel).toBe("whisper-large-v3");
+    await agent.transcribe(audio);
+    expect(seen[1].settings.model).toBe("whisper-large-v3");
+  });
+
+  test("own model speech-to-text posts an OpenAI transcription form and names a missing endpoint", async () => {
+    let form!: FormData;
+    let headers!: Headers;
+    const transcribe = ownModelTranscribe({ baseUrl: "http://localhost:8000/v1", model: "whisper-1", apiKey: "k" }, (async (url: string, init: RequestInit) => {
+      expect(url).toBe("http://localhost:8000/v1/audio/transcriptions");
+      form = init.body as FormData;
+      headers = new Headers(init.headers);
+      return Response.json({ text: "你好" });
+    }) as unknown as typeof fetch);
+    expect(await transcribe({ bytes: new TextEncoder().encode("speech"), mime: "audio/webm", language: "zh-TW" })).toBe("你好");
+    expect(headers.get("authorization")).toBe("Bearer k");
+    expect(form.get("model")).toBe("whisper-1");
+    expect(form.get("language")).toBe("zh");
+    expect(form.get("prompt")).toBe("以下是繁體中文的句子。");
+    const file = form.get("file") as File;
+    expect(file.name).toBe("speech.webm");
+    expect(await file.text()).toBe("speech");
+
+    const english = ownModelTranscribe({ baseUrl: "http://x/v1", model: "m" }, (async (_url: string, init: RequestInit) => {
+      form = init.body as FormData;
+      return Response.json({ text: "hi" });
+    }) as unknown as typeof fetch);
+    await english({ bytes: new Uint8Array([1]), mime: "audio/mp4", language: "en-US" });
+    expect(form.get("prompt")).toBeNull();
+    expect((form.get("file") as File).name).toBe("speech.m4a");
+
+    const missing = ownModelTranscribe({ baseUrl: "http://x/v1", model: "m" }, (async () => new Response("no", { status: 404 })) as unknown as typeof fetch);
+    await expect(missing({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toThrow("no speech-to-text endpoint");
+    const down = ownModelTranscribe({ baseUrl: "http://x/v1", model: "m" }, (async () => { throw new Error("refused"); }) as unknown as typeof fetch);
+    await expect(down({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toThrow("did not answer");
   });
 });
 
@@ -429,7 +564,7 @@ describe("agent UI routes", () => {
     const { agent } = runner(async () => ({ message: { role: "assistant", content: "Hello." } }));
     const nonce = "b".repeat(64);
     const options = { scripts: { nonce } as any, agent };
-    for (const [method, path] of [["GET", ""], ["GET", "/usage"], ["POST", "/settings"], ["POST", "/conversations"], ["GET", "/conversations/x"], ["POST", "/conversations/x/stop"], ["DELETE", "/conversations/x"]]) {
+    for (const [method, path] of [["GET", ""], ["GET", "/usage"], ["POST", "/settings"], ["POST", "/conversations"], ["GET", "/conversations/x"], ["POST", "/conversations/x/stop"], ["POST", "/conversations/x/title"], ["POST", "/transcribe"], ["DELETE", "/conversations/x"]]) {
       const response = await handleUiRequest(new Request(`http://127.0.0.1/ui/api/agent${path}`, { method }), {} as any, {} as any, null, options);
       expect(response?.status).toBe(401);
     }
@@ -445,6 +580,15 @@ describe("agent UI routes", () => {
     expect((await settled(agent, conversation.id)).messages.at(-1)?.content).toBe("Hello.");
     const listed = await handleUiRequest(new Request("http://127.0.0.1/ui/api/agent", { headers: { authorization: `Bearer ${nonce}` } }), {} as any, {} as any, null, options);
     expect(((await listed!.json()) as any).conversations).toHaveLength(1);
+    const renamed = await handleUiRequest(new Request(`http://127.0.0.1/ui/api/agent/conversations/${conversation.id}/title`, {
+      method: "POST", headers: { authorization: `Bearer ${nonce}`, "content-type": "application/json" }, body: JSON.stringify({ title: "Greeting" }),
+    }), {} as any, {} as any, null, options);
+    expect(((await renamed!.json()) as any).conversation.title).toBe("Greeting");
+    const noSpeech = await handleUiRequest(new Request("http://127.0.0.1/ui/api/agent/transcribe", {
+      method: "POST", headers: { authorization: `Bearer ${nonce}`, "content-type": "application/json" }, body: JSON.stringify({ audio: "AAAA", mime: "audio/webm" }),
+    }), {} as any, {} as any, null, options);
+    expect(noSpeech?.status).toBe(400);
+    expect(((await noSpeech!.json()) as any).error).toContain("own model server");
     const missing = await handleUiRequest(new Request("http://127.0.0.1/ui/api/agent/conversations/not-a-uuid", { headers: { authorization: `Bearer ${nonce}` } }), {} as any, {} as any, null, options);
     expect(missing?.status).toBe(404);
   });

@@ -20,11 +20,13 @@ function isKnownLanguage(value: unknown): value is string {
 }
 
 /** Pick the first bundled locale that matches the system's preferred languages:
- *  exact tag first ("zh-CN"), then the primary language ("zh", "zh-Hans-CN" → "zh-CN"). */
+ *  exact tag first ("zh-CN"), then the primary language ("zh", "zh-Hans-CN" → "zh-CN").
+ *  Traditional Chinese systems ("zh-Hant", "zh-HK", "zh-MO") get "zh-TW", not Simplified. */
 export function detectLanguage(preferred: readonly string[], known: readonly string[]): string | null {
   for (const tag of preferred) {
     const exact = known.find((lang) => lang.toLowerCase() === tag.toLowerCase());
     if (exact) return exact;
+    if (/^zh-(hant|tw|hk|mo)\b/i.test(tag) && known.includes("zh-TW")) return "zh-TW";
   }
   for (const tag of preferred) {
     const primary = tag.split("-")[0]!.toLowerCase();

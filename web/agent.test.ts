@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { agentTurns, clip, describeStep, formatMicroUsd, groupConversations, toolLabel } from "./agent.tsx";
+import { agentTurns, appendDictation, clip, describeStep, fitWithin, formatMicroUsd, groupConversations, toolLabel } from "./agent.tsx";
 import { translate } from "./i18n.tsx";
 import { parseInline, parseMarkdown, safeHref, type MdBlock } from "./markdown.tsx";
 
@@ -32,6 +32,34 @@ test("each user message is followed by one agent turn holding its steps, results
     { role: "agent", steps: [{ id: "c1", name: "browser_navigate", args: "{\"url\":\"https://example.com\"}", result: "ok" }], texts: ["Done.\nIt shows Example Domain."] },
     { role: "user", text: "Thanks" },
   ]);
+});
+
+test("a user message keeps its attached images in the turn", () => {
+  expect(agentTurns([
+    { role: "user", content: "What is this?", images: ["data:image/png;base64,AAAA"] },
+    { role: "assistant", content: "A cat." },
+    { role: "user", content: "", images: [] },
+  ])).toEqual([
+    { role: "user", text: "What is this?", images: ["data:image/png;base64,AAAA"] },
+    { role: "agent", steps: [], texts: ["A cat."] },
+    { role: "user", text: "" },
+  ]);
+});
+
+test("attached images are scaled down to fit, never up", () => {
+  expect(fitWithin(3136, 1568, 1568)).toEqual({ width: 1568, height: 784 });
+  expect(fitWithin(1000, 4000, 1568)).toEqual({ width: 392, height: 1568 });
+  expect(fitWithin(640, 480, 1568)).toEqual({ width: 640, height: 480 });
+  expect(fitWithin(5000, 1, 1568)).toEqual({ width: 1568, height: 1 });
+});
+
+test("dictated text is added after the draft, with a space only between Latin words", () => {
+  expect(appendDictation("", " open profile A ")).toBe("open profile A");
+  expect(appendDictation("Open profile A", "then close it")).toBe("Open profile A then close it");
+  expect(appendDictation("Open profile A ", "then close it")).toBe("Open profile A then close it");
+  expect(appendDictation("開啟環境 A", "然後關閉")).toBe("開啟環境 A然後關閉");
+  expect(appendDictation("開啟環境", "然後關閉")).toBe("開啟環境然後關閉");
+  expect(appendDictation("keep", "   ")).toBe("keep");
 });
 
 test("tool steps read as friendly past-tense lines with an icon", () => {

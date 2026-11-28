@@ -813,9 +813,13 @@ export async function handleUiRequest(
         return noStoreJson({ ok: true, settings: agent.saveSettings(await req.json()) });
       }
       if (pathname === "/ui/api/agent/conversations" && req.method === "POST") {
-        return noStoreJson({ ok: true, conversation: agent.start((await req.json())?.prompt) });
+        const body = await req.json();
+        return noStoreJson({ ok: true, conversation: agent.start(body?.prompt, body?.images) });
       }
-      const match = pathname.match(/^\/ui\/api\/agent\/conversations\/([^/]+)(?:\/(messages|resume|stop))?$/);
+      if (pathname === "/ui/api/agent/transcribe" && req.method === "POST") {
+        return noStoreJson({ ok: true, text: await agent.transcribe(await req.json()) });
+      }
+      const match = pathname.match(/^\/ui\/api\/agent\/conversations\/([^/]+)(?:\/(messages|resume|stop|title))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]!);
         const action = match[2];
@@ -825,7 +829,11 @@ export async function handleUiRequest(
           return noStoreJson({ ok: true });
         }
         if (action === "messages" && req.method === "POST") {
-          return noStoreJson({ ok: true, conversation: agent.send(id, (await req.json())?.prompt) });
+          const body = await req.json();
+          return noStoreJson({ ok: true, conversation: agent.send(id, body?.prompt, body?.images) });
+        }
+        if (action === "title" && req.method === "POST") {
+          return noStoreJson({ ok: true, conversation: agent.rename(id, (await req.json())?.title) });
         }
         if (action === "resume" && req.method === "POST") return noStoreJson({ ok: true, conversation: agent.resume(id) });
         if (action === "stop" && req.method === "POST") return noStoreJson({ ok: true, conversation: await agent.stop(id) });
