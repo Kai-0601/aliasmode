@@ -11,3 +11,9 @@ Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features）。
 程式碼變化：agent-runner.ts、ui.ts、web.ts、web/agent.tsx、web/agent.css、web/api.ts、web/app.tsx、web/i18n.tsx、web/locales/*，及對應測試。
 驗證：bunx tsc --noEmit 通過；UI／i18n／智慧體相關測試（web/、agent-runner、dashboard-ui、ui）425 項全數通過；逐檔執行全部 109 個測試檔：2,148 通過、30 略過、1 失敗（proxy-check.test.ts），另有 4 個未修改的逾時類測試檔在本機卡住（cloud-client、hub-client、playwright-patch、supabase-auth），兩者皆不匯入本次變更的檔案；以本機模擬模型伺服器在瀏覽器實測繁中介面、圖片上傳、重新命名與轉錄路由。
 限制：未以真實麥克風實測語音輸入；AliasMode AI（雲端模型）是否接受圖片取決於雲端服務，未驗證；未建置或安裝桌面版。
+
+v0.1.0-beta.76-fork.2  2026-11-28
+摘要：智慧體後端可管理最多 20 組 OpenAI、Gemini、Anthropic 或自訂供應商；舊設定於下次儲存時遷移並保留金鑰。
+Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features）。
+主要變化：新增供應商儲存及刪除路由；切換供應商只影響下一輪。變更伺服器來源時不得沿用未明確提供的金鑰。語音轉文字支援 OpenAI 與提供相容端點的自訂伺服器。
+驗證：指定 Bun 測試 285 通過、0 失敗，後端型別檢查無錯誤。全專案型別檢查仍有 6 筆 web/agent.tsx 的舊設定欄位錯誤，待前端套用共用契約。未以真實供應商金鑰驗證。

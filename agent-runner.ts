@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,7 +10,7 @@ import { CloudApiError } from "./cloud-client.ts";
 export interface AgentMessage {
   role: "user" | "assistant" | "tool";
   content: string | null;
-  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string }; extra_content?: { google: { thought_signature: string } } }[];
   tool_call_id?: string;
   /** Images the user attached, as data URLs. The model receives them as image parts. */
   images?: string[];
@@ -39,21 +39,57 @@ export interface AgentConversation {
 
 export type AgentConversationSummary = Omit<AgentConversation, "messages">;
 
-export interface AgentSettings {
-  source: "aliasmode" | "own";
-  baseUrl?: string;
-  model?: string;
-  apiKey?: string;
-  /** Speech-to-text model on the user's own server, for voice input. */
-  speechModel?: string;
-}
+export type AgentProviderKind = "openai" | "gemini" | "anthropic" | "custom";
 
-export interface AgentSettingsView {
-  source: "aliasmode" | "own";
+export interface AgentProviderView {
+  id: string;
+  kind: AgentProviderKind;
+  name: string;
   baseUrl: string;
   model: string;
   hasKey: boolean;
   speechModel: string;
+}
+
+export interface AgentSettingsView {
+  source: "aliasmode" | "own";
+  providers: AgentProviderView[];
+  activeProviderId: string | null;
+}
+
+type AgentProvider = Omit<AgentProviderView, "hasKey"> & { apiKey?: string };
+type AgentSettings = Omit<AgentSettingsView, "providers"> & { providers: AgentProvider[] };
+type ModelConnection = Pick<AgentProvider, "baseUrl" | "model" | "apiKey">;
+
+const providerUrls = {
+  openai: "https://api.openai.com/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+  anthropic: "https://api.anthropic.com/v1",
+  custom: "",
+};
+
+function providerView(p: AgentProvider): AgentProviderView {
+  return { id: p.id, kind: p.kind, name: p.name, baseUrl: p.baseUrl, model: p.model, speechModel: p.speechModel, hasKey: !!p.apiKey };
+}
+
+function providerUrl(input: unknown): URL {
+  const url = typeof input === "string" && URL.canParse(input) ? new URL(input) : undefined;
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
+    throw new AgentError("Enter an HTTP(S) model server URL without credentials, query or fragment");
+  }
+  return url;
+}
+
+function settingsView(settings: AgentSettings): AgentSettingsView {
+  return { source: settings.source, activeProviderId: settings.activeProviderId, providers: settings.providers.map(providerView) };
+}
+
+function legacyProviderId(path: string): string {
+  // UUIDv5 in a private namespace: GET never writes, even on the first read after upgrading.
+  const hash = createHash("sha1").update(Buffer.from("23e438a9c54744368f622141c70ca380", "hex")).update(path).digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x50;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  return hash.subarray(0, 16).toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
 
 export interface AgentTool {
@@ -166,9 +202,9 @@ export interface AgentRunnerOptions {
   openTools: (filesDir: string) => AgentToolSession;
   /** Model provider: AliasMode credits (undefined without a Cloud account) or the user's own model. */
   cloudChat?: () => AgentChat | undefined;
-  ownChat?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { apiKey?: string }) => AgentChat;
+  ownChat?: (settings: ModelConnection & { kind: AgentProviderKind }) => AgentChat;
   /** Speech-to-text on the user's own model server, for voice input. */
-  ownTranscribe?: (settings: Required<Pick<AgentSettings, "baseUrl" | "model">> & { apiKey?: string }) => AgentTranscribe;
+  ownTranscribe?: (settings: ModelConnection) => AgentTranscribe;
   trash: (operation: "list" | "restore", profileIds?: string[]) => Promise<unknown>;
   log?: (message: string) => void;
 }
@@ -207,42 +243,85 @@ export class AgentRunner {
     return join(this.options.root, "agent", "settings.json");
   }
 
-  settings(): AgentSettings {
+  private settings(): AgentSettings {
+    const empty: AgentSettings = { source: "aliasmode", providers: [], activeProviderId: null };
+    if (!existsSync(this.settingsPath())) return empty;
     try {
       const raw = JSON.parse(readFileSync(this.settingsPath(), "utf8"));
-      return {
-        source: raw.source === "own" ? "own" : "aliasmode",
-        ...(typeof raw.baseUrl === "string" ? { baseUrl: raw.baseUrl } : {}),
-        ...(typeof raw.model === "string" ? { model: raw.model } : {}),
-        ...(typeof raw.apiKey === "string" && raw.apiKey ? { apiKey: raw.apiKey } : {}),
-        ...(typeof raw.speechModel === "string" && raw.speechModel ? { speechModel: raw.speechModel } : {}),
-      };
+      if (Array.isArray(raw.providers)) return raw;
+      if (!raw.baseUrl && !raw.model && !raw.apiKey && !raw.speechModel) return empty;
+      const id = legacyProviderId(this.settingsPath());
+      const provider: AgentProvider = { id, kind: "custom", name: "Custom", baseUrl: raw.baseUrl ? providerUrl(raw.baseUrl).href.replace(/\/+$/, "") : "",
+        model: raw.model ?? "", speechModel: raw.speechModel ?? "", apiKey: raw.apiKey };
+      return { source: raw.source === "own" ? "own" : "aliasmode", providers: [provider], activeProviderId: id };
     } catch {
-      return { source: "aliasmode" };
+      throw new AgentError("Could not read agent settings", 500);
     }
   }
 
   settingsView(): AgentSettingsView {
-    const settings = this.settings();
-    return { source: settings.source, baseUrl: settings.baseUrl ?? "", model: settings.model ?? "", hasKey: !!settings.apiKey, speechModel: settings.speechModel ?? "" };
+    return settingsView(this.settings());
   }
 
-  /** `apiKey` undefined keeps the saved key; an empty string removes it. */
   saveSettings(input: unknown): AgentSettingsView {
     const body = (input ?? {}) as Record<string, unknown>;
     if (body.source !== "aliasmode" && body.source !== "own") throw new AgentError("Choose a model source");
     const current = this.settings();
-    const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/+$/, "") : current.baseUrl;
-    const model = typeof body.model === "string" ? body.model.trim() : current.model;
-    if (body.source === "own") {
-      if (!baseUrl || !/^https?:\/\//.test(baseUrl)) throw new AgentError("Enter the model server URL, for example http://localhost:11434/v1");
-      if (!model) throw new AgentError("Enter the model name");
+    if (body.activeProviderId !== undefined) {
+      const provider = current.providers.find((p) => p.id === body.activeProviderId);
+      if (!provider) throw new AgentError("Unknown provider", 404);
+      current.activeProviderId = provider.id;
     }
-    const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : current.apiKey;
-    const speechModel = typeof body.speechModel === "string" ? body.speechModel.trim() : current.speechModel;
-    const next: AgentSettings = { source: body.source, ...(baseUrl ? { baseUrl } : {}), ...(model ? { model } : {}), ...(apiKey ? { apiKey } : {}), ...(speechModel ? { speechModel } : {}) };
-    writeJson(this.settingsPath(), next, true);
-    return this.settingsView();
+    if (body.source === "own" && !current.activeProviderId) throw new AgentError("Choose a provider first");
+    current.source = body.source;
+    writeJson(this.settingsPath(), current, true);
+    return settingsView(current);
+  }
+
+  saveProvider(input: unknown): { settings: AgentSettingsView; provider: AgentProviderView } {
+    const body = (input ?? {}) as Record<string, unknown>;
+    const { kind } = body;
+    if (kind !== "openai" && kind !== "gemini" && kind !== "anthropic" && kind !== "custom") throw new AgentError("Choose a provider kind");
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name || [...name].length > 40) throw new AgentError("Enter a provider name of 1 to 40 characters");
+    const model = typeof body.model === "string" ? body.model.trim() : "";
+    if (!model) throw new AgentError("Enter the model name");
+    const url = providerUrl(body.baseUrl === undefined ? providerUrls[kind] : body.baseUrl);
+    const current = this.settings();
+    const index = current.providers.findIndex((p) => p.id === body.id);
+    const old = current.providers[index];
+    if (body.id !== undefined && !old) throw new AgentError("Unknown provider", 404);
+    if (!old && current.providers.length >= 20) throw new AgentError("At most 20 providers are allowed");
+    if (body.apiKey !== undefined && typeof body.apiKey !== "string") throw new AgentError("Invalid API key");
+    if (body.speechModel !== undefined && typeof body.speechModel !== "string") throw new AgentError("Invalid speech model");
+    if (old?.apiKey && body.apiKey === undefined && (!old.baseUrl || providerUrl(old.baseUrl).origin !== url.origin)) {
+      throw new AgentError("Enter or clear the API key when changing the server origin");
+    }
+    const apiKey = body.apiKey === undefined ? old?.apiKey : body.apiKey.trim();
+    const provider: AgentProvider = { id: old?.id ?? randomUUID(), kind, name, baseUrl: url.href.replace(/\/+$/, ""), model,
+      speechModel: body.speechModel?.trim() ?? old?.speechModel ?? "", ...(apiKey ? { apiKey } : {}) };
+    if (old) current.providers[index] = provider;
+    else current.providers.push(provider);
+    // A key pasted into a display field or URL path would otherwise be returned by GET.
+    for (const { apiKey: key } of current.providers) {
+      if (key && current.providers.some((p) => [p.name, p.baseUrl, p.model, p.speechModel].some((v) => v.includes(key)))) {
+        throw new AgentError("Keep API keys in the API key field only");
+      }
+    }
+    current.activeProviderId ??= provider.id;
+    writeJson(this.settingsPath(), current, true);
+    return { settings: settingsView(current), provider: providerView(provider) };
+  }
+
+  deleteProvider(id: string): AgentSettingsView {
+    const current = this.settings();
+    const index = current.providers.findIndex((p) => p.id === id);
+    if (index < 0) throw new AgentError("Unknown provider", 404);
+    current.providers.splice(index, 1);
+    if (id === current.activeProviderId) current.activeProviderId = current.providers[0]?.id ?? null;
+    if (!current.providers.length) current.source = "aliasmode";
+    writeJson(this.settingsPath(), current, true);
+    return settingsView(current);
   }
 
   list(): AgentConversationSummary[] {
@@ -334,10 +413,14 @@ export class AgentRunner {
     const bytes = new Uint8Array(Buffer.from(body.audio, "base64"));
     if (!bytes.length) throw new AgentError("Send an audio recording");
     const settings = this.settings();
-    if (settings.source !== "own" || !settings.baseUrl || !this.options.ownTranscribe) {
+    const provider = settings.providers.find((p) => p.id === settings.activeProviderId);
+    if (settings.source !== "own" || !provider?.baseUrl || !this.options.ownTranscribe) {
       throw new AgentError("Voice input needs your own model server with a speech-to-text endpoint. Set it up in the model menu.");
     }
-    const transcribe = this.options.ownTranscribe({ baseUrl: settings.baseUrl, model: settings.speechModel || DEFAULT_SPEECH_MODEL, apiKey: settings.apiKey });
+    if (provider.kind === "gemini" || provider.kind === "anthropic") {
+      throw new AgentError("For voice input, switch to OpenAI or a custom provider with an audio transcription endpoint");
+    }
+    const transcribe = this.options.ownTranscribe({ baseUrl: provider.baseUrl, model: provider.speechModel || DEFAULT_SPEECH_MODEL, apiKey: provider.apiKey });
     return (await transcribe({ bytes, mime, ...(typeof body.language === "string" && body.language ? { language: body.language } : {}) })).trim();
   }
 
@@ -409,8 +492,9 @@ export class AgentRunner {
   private chat(): AgentChat {
     const settings = this.settings();
     if (settings.source === "own") {
-      if (!settings.baseUrl || !settings.model || !this.options.ownChat) throw new AgentError("Set up your own model in Agent settings");
-      return this.options.ownChat({ baseUrl: settings.baseUrl, model: settings.model, apiKey: settings.apiKey });
+      const provider = settings.providers.find((p) => p.id === settings.activeProviderId);
+      if (!provider?.baseUrl || !provider.model || !this.options.ownChat) throw new AgentError("Set up your own model in Agent settings");
+      return this.options.ownChat({ baseUrl: provider.baseUrl, model: provider.model, apiKey: provider.apiKey, kind: provider.kind });
     }
     const chat = this.options.cloudChat?.();
     if (!chat) throw new AgentError("Sign in to AliasMode Cloud to use AliasMode credits, or set up your own model in Agent settings", 401);
@@ -468,7 +552,11 @@ export class AgentRunner {
       conversation.messages.push({
         role: "assistant",
         content: result.message.content ?? null,
-        ...(calls.length ? { tool_calls: calls.map((call) => ({ id: call.id, type: "function" as const, function: { name: call.function.name, arguments: call.function.arguments ?? "{}" } })) } : {}),
+        ...(calls.length ? { tool_calls: calls.map((call) => ({
+          id: call.id, type: "function" as const, function: { name: call.function.name, arguments: call.function.arguments ?? "{}" },
+          ...(typeof call.extra_content?.google?.thought_signature === "string"
+            ? { extra_content: { google: { thought_signature: call.extra_content.google.thought_signature } } } : {}),
+        })) } : {}),
       });
       this.save(conversation);
       if (!calls.length) return;
@@ -777,9 +865,23 @@ export function spawnMcpHelper(helperPath: string, env: NodeJS.ProcessEnv, cwd: 
   return spawn(helperPath, ["serve"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, env, cwd });
 }
 
+// Gemini validates signatures on tool results; other endpoints only understand the standard fields.
+function standardMessages(messages: AgentChatRequest["messages"]): AgentChatRequest["messages"] {
+  return messages.map((m) => m.role === "assistant" && m.tool_calls?.some((call) => call.extra_content)
+    ? { ...m, tool_calls: m.tool_calls.map(({ extra_content, ...call }) => call) } : m);
+}
+
+function checkProviderReply(value: unknown, key?: string): void {
+  if (!key) return;
+  if (typeof value === "string" && value.includes(key)) throw new AgentError("Provider response contained private credentials", 502);
+  if (value && typeof value === "object") {
+    for (const field of Object.values(value)) checkProviderReply(field, key);
+  }
+}
+
 /** OpenAI-compatible chat completions on the user's own server (Ollama, LM Studio, OpenRouter, OpenAI...). */
 export function ownModelChat(
-  settings: { baseUrl: string; model: string; apiKey?: string },
+  settings: ModelConnection & { kind?: AgentProviderKind },
   fetchFn: typeof fetch = fetch,
 ): AgentChat {
   return async (request, signal) => {
@@ -787,24 +889,23 @@ export function ownModelChat(
     try {
       response = await fetchFn(`${settings.baseUrl}/chat/completions`, {
         method: "POST",
+        redirect: "error",
         headers: {
           "content-type": "application/json",
           ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
         },
-        body: JSON.stringify({ model: settings.model, messages: request.messages, tools: request.tools }),
+        body: JSON.stringify({ model: settings.model, messages: settings.kind === "gemini" ? request.messages : standardMessages(request.messages), tools: request.tools }),
         signal,
       });
     } catch (error) {
       if (signal.aborted) throw error;
-      throw new AgentError(`Your model server at ${settings.baseUrl} did not answer`, 502);
+      throw new AgentError("Your model server did not answer", 502);
     }
+    if (!response.ok) throw new AgentError(`Your model server answered ${response.status}`, 502);
     const body = await response.json().catch(() => undefined) as any;
-    if (!response.ok) {
-      const detail = typeof body?.error === "string" ? body.error : body?.error?.message;
-      throw new AgentError(`Your model server answered ${response.status}${detail ? `: ${String(detail).slice(0, 300)}` : ""}`, 502);
-    }
     const message = body?.choices?.[0]?.message;
     if (!message) throw new AgentError("Your model server sent no answer", 502);
+    checkProviderReply(message, settings.apiKey);
     return { message };
   };
 }
@@ -828,20 +929,21 @@ export function ownModelTranscribe(
     try {
       response = await fetchFn(`${settings.baseUrl}/audio/transcriptions`, {
         method: "POST",
+        redirect: "error",
         headers: settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {},
         body: form,
       });
     } catch {
-      throw new AgentError(`Your model server at ${settings.baseUrl} did not answer`, 502);
+      throw new AgentError("Your model server did not answer", 502);
+    }
+    if (!response.ok) {
+      throw new AgentError(response.status === 404
+        ? "Your model server has no speech-to-text endpoint"
+        : `Your model server answered ${response.status}`, 502);
     }
     const body = await response.json().catch(() => undefined) as any;
-    if (!response.ok) {
-      const detail = typeof body?.error === "string" ? body.error : body?.error?.message;
-      throw new AgentError(response.status === 404
-        ? `Your model server at ${settings.baseUrl} has no speech-to-text endpoint`
-        : `Your model server answered ${response.status}${detail ? `: ${String(detail).slice(0, 300)}` : ""}`, 502);
-    }
     if (typeof body?.text !== "string") throw new AgentError("Your model server sent no transcript", 502);
+    checkProviderReply(body.text, settings.apiKey);
     return body.text;
   };
 }
@@ -851,7 +953,7 @@ export function cloudChat(call: (body: unknown, signal: AbortSignal) => Promise<
   return async (request, signal) => {
     let body: any;
     try {
-      body = await call({ messages: request.messages, tools: request.tools }, signal);
+      body = await call({ messages: standardMessages(request.messages), tools: request.tools }, signal);
     } catch (error) {
       if (error instanceof CloudApiError && error.status === 402) throw new AgentCreditsError(error.message);
       throw error;

@@ -812,6 +812,13 @@ export async function handleUiRequest(
       if (pathname === "/ui/api/agent/settings" && req.method === "POST") {
         return noStoreJson({ ok: true, settings: agent.saveSettings(await req.json()) });
       }
+      if (pathname === "/ui/api/agent/providers" && req.method === "POST") {
+        return noStoreJson({ ok: true, ...agent.saveProvider(await req.json()) });
+      }
+      const provider = pathname.match(/^\/ui\/api\/agent\/providers\/([^/]+)$/);
+      if (provider && req.method === "DELETE") {
+        return noStoreJson({ ok: true, settings: agent.deleteProvider(decodeURIComponent(provider[1]!)) });
+      }
       if (pathname === "/ui/api/agent/conversations" && req.method === "POST") {
         const body = await req.json();
         return noStoreJson({ ok: true, conversation: agent.start(body?.prompt, body?.images) });
