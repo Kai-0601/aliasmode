@@ -16,7 +16,7 @@ import type {
 } from "../contracts/cloud-v1.ts";
 import type { ScriptRun } from "../scripts.ts";
 import type { ScheduleJob, ScheduleState } from "../scheduler.ts";
-import type { AgentConversation, AgentConversationSummary, AgentMessage, AgentSettingsView } from "../agent-runner.ts";
+import type { AgentConversation, AgentConversationSummary, AgentMessage, AgentProviderKind, AgentProviderView, AgentSettingsView } from "../agent-runner.ts";
 import type { PythonRuntimeStatus } from "../python-runtime.ts";
 import type { ServicesResult } from "../services-directory.ts";
 import type { RuntimeDownload } from "../runtime-download.ts";
@@ -1233,7 +1233,7 @@ export async function fetchScriptLog(runId: string, offset: number): Promise<{ t
 }
 
 // ---- AI agent -------------------------------------------------------------------
-export type { AgentConversation, AgentConversationSummary, AgentMessage, AgentSettingsView };
+export type { AgentConversation, AgentConversationSummary, AgentMessage, AgentProviderKind, AgentProviderView, AgentSettingsView };
 
 /** The desktop window sends its script capability; the dashboard in a browser (source checkout) needs none. */
 async function agentRequest(path: string, init: RequestInit = {}): Promise<any> {
@@ -1256,8 +1256,23 @@ export async function fetchAgentUsage(): Promise<AiUsageResponse | null> {
   return (await agentRequest("/ui/api/agent/usage")).usage ?? null;
 }
 
-export async function saveAgentSettings(input: { source: "aliasmode" | "own"; baseUrl?: string; model?: string; apiKey?: string; speechModel?: string }): Promise<AgentSettingsView> {
+export async function saveAgentSettings(input: { source: "aliasmode" | "own"; activeProviderId?: string }): Promise<AgentSettingsView> {
   return (await agentRequest("/ui/api/agent/settings", { method: "POST", body: JSON.stringify(input) })).settings;
+}
+
+/**
+ * Adds a provider, or updates the one with `id`. An absent `apiKey` keeps the saved key and an
+ * empty one removes it; an absent `baseUrl` uses the default server of `kind`.
+ */
+export async function saveAgentProvider(input: {
+  id?: string; kind: AgentProviderKind; name: string; baseUrl?: string; model: string; apiKey?: string; speechModel?: string;
+}): Promise<{ settings: AgentSettingsView; provider: AgentProviderView }> {
+  const body = await agentRequest("/ui/api/agent/providers", { method: "POST", body: JSON.stringify(input) });
+  return { settings: body.settings, provider: body.provider };
+}
+
+export async function deleteAgentProvider(id: string): Promise<AgentSettingsView> {
+  return (await agentRequest(`/ui/api/agent/providers/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" })).settings;
 }
 
 export async function startAgentConversation(prompt: string, images: string[] = []): Promise<AgentConversation> {

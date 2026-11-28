@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { agentTurns, appendDictation, clip, describeStep, fitWithin, formatMicroUsd, groupConversations, toolLabel } from "./agent.tsx";
+import {
+  HISTORY_WIDTH, activeProvider, agentTurns, appendDictation, clampHistoryWidth, clip, describeStep, fitWithin, formatMicroUsd,
+  groupConversations, hasSpeechEndpoint, historyWidthForKey, historyWidthMax, parseHistoryWidth, providerNameForKind, toolLabel,
+} from "./agent.tsx";
 import { translate } from "./i18n.tsx";
 import { parseInline, parseMarkdown, safeHref, type MdBlock } from "./markdown.tsx";
 
@@ -154,4 +157,56 @@ test("markdown: only web and mail links become links", () => {
   expect(safeHref("javascript:alert(1)")).toBeNull();
   expect(safeHref("data:text/html,x")).toBeNull();
   expect(safeHref("www.example.com")).toBe("https://www.example.com");
+});
+
+test("the chat list width stays between 200px and 480px, and within half the window", () => {
+  expect(historyWidthMax(1600)).toBe(480);
+  expect(historyWidthMax(700)).toBe(350);
+  // A window too narrow for both limits keeps the minimum, so the list never collapses.
+  expect(historyWidthMax(300)).toBe(200);
+  expect(clampHistoryWidth(100, 1600)).toBe(200);
+  expect(clampHistoryWidth(900, 1600)).toBe(480);
+  expect(clampHistoryWidth(420, 700)).toBe(350);
+  expect(clampHistoryWidth(300.6, 1600)).toBe(301);
+  expect(clampHistoryWidth(Number.NaN, 1600)).toBe(HISTORY_WIDTH.initial);
+});
+
+test("a stored chat list width that is missing or invalid falls back to 252px", () => {
+  expect(parseHistoryWidth("320")).toBe(320);
+  expect(parseHistoryWidth(" 320 ")).toBe(320);
+  for (const stored of [null, "", "abc", "12.5", "-300", "1e3", "199", "481", "Infinity"]) expect(parseHistoryWidth(stored)).toBe(252);
+});
+
+test("separator keys move the chat list width in steps, to either end, or back to the default", () => {
+  expect(historyWidthForKey("ArrowLeft", 300, 1600)).toBe(284);
+  expect(historyWidthForKey("ArrowRight", 300, 1600)).toBe(316);
+  expect(historyWidthForKey("ArrowLeft", 205, 1600)).toBe(200);
+  expect(historyWidthForKey("ArrowRight", 470, 1600)).toBe(480);
+  expect(historyWidthForKey("Home", 300, 1600)).toBe(200);
+  expect(historyWidthForKey("End", 300, 1600)).toBe(480);
+  expect(historyWidthForKey("End", 300, 800)).toBe(400);
+  expect(historyWidthForKey("Enter", 400, 1600)).toBe(252);
+  expect(historyWidthForKey("ArrowUp", 300, 1600)).toBeNull();
+  expect(historyWidthForKey("a", 300, 1600)).toBeNull();
+});
+
+test("the provider name follows the kind until the user types a name of their own", () => {
+  expect(providerNameForKind("OpenAI", "openai", "gemini")).toBe("Gemini");
+  expect(providerNameForKind("", "openai", "anthropic")).toBe("Claude");
+  expect(providerNameForKind("OpenAI", "openai", "custom")).toBe("");
+  expect(providerNameForKind("Work account", "openai", "gemini")).toBe("Work account");
+  // Another preset typed by hand is the user's own choice too.
+  expect(providerNameForKind("Gemini", "openai", "anthropic")).toBe("Gemini");
+});
+
+test("the active provider counts only for your own model, and voice input needs an OpenAI-style endpoint", () => {
+  const providers = [
+    { id: "a", kind: "openai" as const, name: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", hasKey: true, speechModel: "" },
+    { id: "b", kind: "gemini" as const, name: "Gemini", baseUrl: "https://example.com", model: "gemini-2.5-flash", hasKey: false, speechModel: "" },
+  ];
+  expect(activeProvider(null)).toBeNull();
+  expect(activeProvider({ source: "aliasmode", providers, activeProviderId: "a" })).toBeNull();
+  expect(activeProvider({ source: "own", providers, activeProviderId: "b" })?.id).toBe("b");
+  expect(activeProvider({ source: "own", providers, activeProviderId: "gone" })).toBeNull();
+  expect(["openai", "gemini", "anthropic", "custom"].map((kind) => hasSpeechEndpoint(kind as never))).toEqual([true, false, false, true]);
 });

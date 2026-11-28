@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { useTranslation } from "./i18n.tsx";
 import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
 import {
   deleteAgentConversation,
+  deleteAgentProvider,
   fetchAgent,
   fetchAgentConversation,
   fetchAgentUsage,
   renameAgentConversation,
   resumeAgentConversation,
+  saveAgentProvider,
   saveAgentSettings,
   sendAgentMessage,
   startAgentConversation,
@@ -17,6 +19,8 @@ import {
   type AgentConversation,
   type AgentConversationSummary,
   type AgentMessage,
+  type AgentProviderKind,
+  type AgentProviderView,
   type AgentSettingsView,
 } from "./api.ts";
 import type { AiUsageResponse, GetWalletResponse } from "../contracts/cloud-v1.ts";
@@ -63,6 +67,8 @@ const GLYPHS = {
   pencil: <path d="M4 20h4L19.5 8.5a2.1 2.1 0 00-3-3L5 17z" />,
   image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.8" /><path d="M21 16l-5-5-8 8" /></>,
   mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" /></>,
+  plus: <path d="M12 5v14M5 12h14" />,
+  chevronLeft: <path d="M15 6l-6 6 6 6" />,
 } as const;
 
 type GlyphName = keyof typeof GLYPHS;
@@ -223,6 +229,63 @@ async function imageDataUrl(file: Blob): Promise<string> {
   return url && url.length <= IMAGE_MAX_CHARS ? url : canvas.toDataURL("image/jpeg", 0.85);
 }
 
+/** The provider the agent uses, or null while AliasMode AI is selected. */
+export function activeProvider(settings: AgentSettingsView | null): AgentProviderView | null {
+  if (settings?.source !== "own") return null;
+  return settings.providers.find((provider) => provider.id === settings.activeProviderId) ?? null;
+}
+
+/** Only OpenAI and OpenAI-compatible servers have the /audio/transcriptions endpoint voice input uses. */
+export function hasSpeechEndpoint(kind: AgentProviderKind): boolean {
+  return kind === "openai" || kind === "custom";
+}
+
+/** Brand names stay in English in every language. Placeholders only: model names change too often to offer a list. */
+export const PROVIDER_KINDS: { kind: AgentProviderKind; label: string; name: string; model: string }[] = [
+  { kind: "openai", label: "OpenAI", name: "OpenAI", model: "gpt-4.1" },
+  { kind: "gemini", label: "Gemini", name: "Gemini", model: "gemini-2.5-flash" },
+  { kind: "anthropic", label: "Claude", name: "Claude", model: "claude-sonnet-4-5" },
+  { kind: "custom", label: "Custom", name: "", model: "llama3.1" },
+];
+export const MAX_PROVIDERS = 20;
+
+/** The name field follows the kind until the user types a name of their own. */
+export function providerNameForKind(name: string, from: AgentProviderKind, to: AgentProviderKind): string {
+  const preset = (kind: AgentProviderKind) => PROVIDER_KINDS.find((item) => item.kind === kind)!.name;
+  return !name.trim() || name.trim() === preset(from) ? preset(to) : name;
+}
+
+export const HISTORY_WIDTH_KEY = "aliasmode.agent.historyWidth";
+export const HISTORY_WIDTH = { min: 200, max: 480, initial: 252, step: 16 } as const;
+
+/** The widest the chat list may be: 480px, and never more than half the window. */
+export function historyWidthMax(viewport: number): number {
+  return Math.max(HISTORY_WIDTH.min, Math.min(HISTORY_WIDTH.max, Math.floor(viewport / 2)));
+}
+
+export function clampHistoryWidth(width: number, viewport: number): number {
+  if (!Number.isFinite(width)) width = HISTORY_WIDTH.initial;
+  return Math.round(Math.min(historyWidthMax(viewport), Math.max(HISTORY_WIDTH.min, width)));
+}
+
+/** A stored width; anything missing or out of range falls back to the default. */
+export function parseHistoryWidth(stored: string | null): number {
+  const width = stored === null || !/^\d+$/.test(stored.trim()) ? NaN : Number(stored);
+  return width >= HISTORY_WIDTH.min && width <= HISTORY_WIDTH.max ? width : HISTORY_WIDTH.initial;
+}
+
+/** The width after a key on the separator, or null for a key it does not handle. */
+export function historyWidthForKey(key: string, width: number, viewport: number): number | null {
+  switch (key) {
+    case "ArrowLeft": return clampHistoryWidth(width - HISTORY_WIDTH.step, viewport);
+    case "ArrowRight": return clampHistoryWidth(width + HISTORY_WIDTH.step, viewport);
+    case "Home": return HISTORY_WIDTH.min;
+    case "End": return historyWidthMax(viewport);
+    case "Enter": return clampHistoryWidth(HISTORY_WIDTH.initial, viewport);
+    default: return null;
+  }
+}
+
 /** Dictated text goes after the draft, with a space only between Latin words. */
 export function appendDictation(draft: string, spoken: string): string {
   const text = spoken.trim();
@@ -247,10 +310,10 @@ let speechServiceMissing = false;
  * where it has no speech service (the Windows webview), the recording goes to the user's own
  * model server for speech-to-text.
  */
-function useDictation({ language, canTranscribe, onText, onError }: {
+function useDictation({ language, speech, onText, onError }: {
   language: string;
-  /** The user's own model server is set up, so a recording can be turned into text. */
-  canTranscribe: boolean;
+  /** Whether the active provider can turn a recording into text: ready, a kind without the endpoint, or no own provider. */
+  speech: "ready" | "unsupported" | "none";
   onText: (text: string) => void;
   onError: (message: string) => void;
 }) {
@@ -266,7 +329,8 @@ function useDictation({ language, canTranscribe, onText, onError }: {
   const fail = (message: string) => { finish(); if (live.current) handlers.current.onError(message); };
 
   const record = async () => {
-    if (!canTranscribe) return fail(t("Voice input needs your own model server with a speech-to-text endpoint. Set it up in the model menu."));
+    if (speech === "unsupported") return fail(t("For voice input, switch to OpenAI or a custom provider with an audio transcription endpoint"));
+    if (speech === "none") return fail(t("Voice input needs your own model server with a speech-to-text endpoint. Set it up in the model menu."));
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return fail(t("Voice input is not available here."));
     let stream: MediaStream;
     try {
@@ -506,6 +570,8 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const [walletOpen, setWalletOpen] = useState(false);
   const agent = useAgentController(active || panelOpen);
   const launcherRef = useRef<HTMLButtonElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const history = useHistoryWidth();
 
   useEffect(() => {
     // A remount (account change) must not send the same prompt, and bill it, again.
@@ -525,13 +591,14 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
     onAddFunds={openWallet} onUseCloud={onUseCloud} />;
 
   return <>
-    {active && <div className="workspace agent-page">
-      <aside className="agent-history" aria-label={t("Chats")}>
+    {active && <div ref={pageRef} className="workspace agent-page" style={{ "--agent-history-w": `${history.width}px` } as CSSProperties}>
+      <aside id="agent-history" className="agent-history" aria-label={t("Chats")}>
         <button type="button" className="agent-newchat" onClick={() => agent.newChat()}>
           <Glyph name="compose" />{t("New chat")}
         </button>
         <ChatList agent={agent} />
       </aside>
+      <HistoryResizer width={history.width} max={history.max} pageRef={pageRef} onChange={history.choose} />
       <section className="agent-main">{chat(false)}</section>
     </div>}
 
@@ -562,6 +629,86 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       </div>
     </div>}
   </>;
+}
+
+function readHistoryWidth(): number {
+  try { return parseHistoryWidth(localStorage.getItem(HISTORY_WIDTH_KEY)); } catch { return HISTORY_WIDTH.initial; }
+}
+
+/**
+ * The chat list width the user chose, narrowed to fit the window. The choice itself is kept, so
+ * the list grows back when the window does. Only a change of the limit re-renders the page.
+ */
+function useHistoryWidth() {
+  const [preferred, setPreferred] = useState(readHistoryWidth);
+  const [max, setMax] = useState(() => historyWidthMax(window.innerWidth));
+  useEffect(() => {
+    const onResize = () => setMax(historyWidthMax(window.innerWidth));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return {
+    width: Math.min(max, preferred),
+    max,
+    choose: (width: number) => {
+      setPreferred(width);
+      try { localStorage.setItem(HISTORY_WIDTH_KEY, String(width)); } catch { /* private mode / disabled storage */ }
+    },
+  };
+}
+
+/** The draggable line between the chat list and the chat; arrow keys, Home and End move it too. */
+function HistoryResizer({ width, max, pageRef, onChange }: {
+  width: number;
+  max: number;
+  pageRef: { current: HTMLDivElement | null };
+  onChange: (width: number) => void;
+}) {
+  const { t } = useTranslation();
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    const page = pageRef.current;
+    if (event.button !== 0 || !page) return;
+    // No text selection starts under the pointer, and the captured pointer never reaches the chat.
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    let next = width;
+    let frame = 0;
+    const paint = () => {
+      frame = 0;
+      page.style.setProperty("--agent-history-w", `${next}px`);
+      handle.setAttribute("aria-valuenow", String(next));
+    };
+    // Moves write the CSS variable straight to the page, at most once a frame, instead of
+    // rendering the chat on every pointermove; React gets the width once the drag ends.
+    const move = (moved: globalThis.PointerEvent) => {
+      next = clampHistoryWidth(width + moved.clientX - startX, window.innerWidth);
+      frame ||= requestAnimationFrame(paint);
+    };
+    const end = () => {
+      cancelAnimationFrame(frame);
+      paint();
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("lostpointercapture", end);
+      page.classList.remove("resizing");
+      if (next !== width) onChange(next);
+    };
+    page.classList.add("resizing");
+    handle.addEventListener("pointermove", move);
+    // Fires after pointerup and pointercancel alike, so a drag always ends exactly once.
+    handle.addEventListener("lostpointercapture", end);
+  };
+  return <div className="agent-resizer" role="separator" aria-orientation="vertical" aria-controls="agent-history" tabIndex={0}
+    aria-label={t("Resize chat list")} aria-valuenow={width} aria-valuemin={HISTORY_WIDTH.min} aria-valuemax={max}
+    onPointerDown={onPointerDown}
+    onDoubleClick={() => onChange(HISTORY_WIDTH.initial)}
+    onKeyDown={(event) => {
+      const next = historyWidthForKey(event.key, width, window.innerWidth);
+      if (next === null) return;
+      event.preventDefault();
+      onChange(next);
+    }} />;
 }
 
 function ChatList({ agent, onPicked }: { agent: Agent; onPicked?: () => void }) {
@@ -640,9 +787,10 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const stick = useRef(true);
+  const provider = activeProvider(agent.settings);
   const dictation = useDictation({
     language,
-    canTranscribe: agent.settings?.source === "own",
+    speech: !provider ? "none" : hasSpeechEndpoint(provider.kind) ? "ready" : "unsupported",
     onText: (text) => agent.setComposer((draft) => appendDictation(draft, text)),
     onError: agent.setError,
   });
@@ -699,7 +847,7 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const turns = agentTurns(conversation?.messages ?? []);
   if (running && turns.at(-1)?.role !== "agent") turns.push({ role: "agent", steps: [], texts: [] });
 
-  const model = <ModelMenu settings={settings} open={modelOpen} up={compact} onToggle={setModelOpen}
+  const model = <ModelMenu settings={settings} open={modelOpen} up={compact} onToggle={setModelOpen} onChange={agent.setSettings}
     onSaved={(next) => { agent.setSettings(next); void agent.loadUsage(); }} />;
   const fundsLink = canTopUp && <button type="button" className="agent-link" onClick={onAddFunds}>{t("Add funds")}</button>;
   const credits = !ownModel && usage && <>
@@ -862,72 +1010,197 @@ function ToolStep({ step, label, icon, pending }: { step: AgentStep; label: stri
   </li>;
 }
 
-function ModelMenu({ settings, open, up, onToggle, onSaved }: {
+function ModelMenu({ settings, open, up, onToggle, onChange, onSaved }: {
   settings: AgentSettingsView | null;
   open: boolean;
   /** Opens upward from the composer footer in the side panel. */
   up: boolean;
   onToggle: (open: boolean) => void;
+  /** A provider was added, changed or deleted; the menu stays open. */
+  onChange: (settings: AgentSettingsView) => void;
   onSaved: (settings: AgentSettingsView) => void;
 }) {
   const { t } = useTranslation();
   const ref = useDismiss<HTMLDivElement>(open, () => onToggle(false));
-  const label = settings?.source === "own" ? settings.model || t("Your own model") : "AliasMode AI";
+  const provider = activeProvider(settings);
+  const label = settings?.source === "own" ? provider ? `${provider.name} · ${provider.model}` : t("Your own model") : "AliasMode AI";
   return <div className="agent-model" ref={ref}>
     <button type="button" className="agent-model-chip" aria-haspopup="dialog" aria-expanded={open} title={t("Model")} disabled={!settings}
       onClick={() => onToggle(!open)}>
       <Glyph name="sparkle" className="sm" /><span>{label}</span><Glyph name="chevronDown" className="sm" />
     </button>
     {open && settings && <div className={`popover agent-pop agent-model-pop${up ? " up" : ""}`} role="dialog" aria-label={t("Model")}>
-      <AgentSettingsPanel settings={settings} onSaved={(next) => { onSaved(next); onToggle(false); }} onClose={() => onToggle(false)} />
+      <AgentSettingsPanel settings={settings} onChange={onChange} onSaved={(next) => { onSaved(next); onToggle(false); }} onClose={() => onToggle(false)} />
     </div>}
   </div>;
 }
 
-function AgentSettingsPanel({ settings, onSaved, onClose }: {
+/**
+ * Errors the settings and provider routes return. Listed so the locale files can carry them;
+ * any other message (a model server's own error, for one) shows as it comes.
+ */
+const SETTINGS_ERRORS = [
+  "Choose a model source", "Unknown provider", "Choose a provider first", "Choose a provider kind",
+  "Enter a provider name of 1 to 40 characters", "Enter the model name", "At most 20 providers are allowed",
+  "Enter an HTTP(S) model server URL without credentials, query or fragment",
+  "Enter or clear the API key when changing the server origin", "Keep API keys in the API key field only",
+];
+
+function settingsError(failure: unknown, t: Translate): string {
+  const message = failure instanceof Error ? failure.message : String(failure);
+  return SETTINGS_ERRORS.includes(message) ? t(message) : message;
+}
+
+function kindLabel(kind: AgentProviderKind, t: Translate): string {
+  return kind === "custom" ? t("Custom") : PROVIDER_KINDS.find((item) => item.kind === kind)!.label;
+}
+
+/**
+ * The model menu: pick AliasMode AI or one of the saved providers, or open one provider's form.
+ * The list and the form take turns in the same popover, so it fits the 420px side panel.
+ */
+function AgentSettingsPanel({ settings, onChange, onSaved, onClose }: {
   settings: AgentSettingsView;
+  onChange: (settings: AgentSettingsView) => void;
   onSaved: (settings: AgentSettingsView) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [source, setSource] = useState(settings.source);
-  const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
-  const [model, setModel] = useState(settings.model);
-  const [apiKey, setApiKey] = useState("");
-  const [speechModel, setSpeechModel] = useState(settings.speechModel);
+  const [choice, setChoice] = useState((settings.source === "own" && settings.activeProviderId) || "aliasmode");
+  const [editing, setEditing] = useState<AgentProviderView | "new" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const save = async (key: string | undefined) => {
+  const listRef = useRef<HTMLFormElement>(null);
+  // A provider deleted in its form cannot stay picked.
+  const picked = choice === "aliasmode" || settings.providers.some((provider) => provider.id === choice) ? choice : "aliasmode";
+  const full = settings.providers.length >= MAX_PROVIDERS;
+
+  const backToList = (focus: string) => {
+    setEditing(null);
+    requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(focus)?.focus());
+  };
+  if (editing) return <ProviderForm provider={editing === "new" ? null : editing}
+    onBack={() => backToList(editing === "new" ? ".agent-add-provider" : ".agent-source.on input")}
+    onDone={(next, savedId) => {
+      onChange(next);
+      if (savedId) setChoice(savedId);
+      backToList(".agent-source.on input");
+    }} />;
+
+  const save = async () => {
     setBusy(true); setError(null);
     try {
-      onSaved(await saveAgentSettings(source === "own" ? { source, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: key, speechModel: speechModel.trim() } : { source }));
+      onSaved(await saveAgentSettings(picked === "aliasmode" ? { source: "aliasmode" } : { source: "own", activeProviderId: picked }));
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      setError(settingsError(failure, t));
     } finally { setBusy(false); }
   };
-  const option = (value: "aliasmode" | "own", title: string, hint: string) =>
-    <label className={`agent-source${source === value ? " on" : ""}`}>
-      <input type="radio" name="agent-source" checked={source === value} onChange={() => setSource(value)} />
+  const option = (value: string, title: string, hint: string) =>
+    <label className={`agent-source${picked === value ? " on" : ""}`}>
+      <input type="radio" name="agent-source" checked={picked === value} onChange={() => setChoice(value)} />
       <span><strong>{title}</strong><small>{hint}</small></span>
       <Glyph name="check" className="sm agent-source-check" />
     </label>;
-  return <form className="agent-settings" onSubmit={(event) => { event.preventDefault(); void save(apiKey || undefined); }}>
+  return <form ref={listRef} className="agent-settings" onSubmit={(event) => { event.preventDefault(); void save(); }}>
     <div role="radiogroup" aria-label={t("Model")} className="agent-sources">
       {option("aliasmode", t("AliasMode AI (recommended)"), t("Uses your free monthly credits, then your workspace balance."))}
-      {option("own", t("Your own model (advanced)"), t("Any OpenAI-compatible server such as Ollama, LM Studio or OpenRouter."))}
+      {settings.providers.map((provider) => <div key={provider.id} className="agent-source-row">
+        {option(provider.id, provider.name, `${kindLabel(provider.kind, t)} · ${provider.model}`)}
+        <button type="button" className="agent-iconbtn agent-source-edit" title={t("Edit")}
+          aria-label={t("Edit provider {name}", { name: provider.name })} onClick={() => setEditing(provider)}><Glyph name="pencil" className="sm" /></button>
+      </div>)}
     </div>
-    {source === "own" && <div className="agent-own">
-      <label className="fld"><span>{t("Server URL")}</span><input className="input" value={baseUrl} placeholder="http://localhost:11434/v1" onChange={(event) => setBaseUrl(event.target.value)} /></label>
-      <label className="fld"><span>{t("Model")}</span><input className="input" value={model} placeholder="llama3.1" onChange={(event) => setModel(event.target.value)} /></label>
-      <label className="fld"><span>{t("API key")}</span><input className="input" type="password" autoComplete="off" value={apiKey} placeholder={settings.hasKey ? t("Saved. Leave blank to keep it.") : t("Optional")} onChange={(event) => setApiKey(event.target.value)} /></label>
-      <label className="fld"><span>{t("Speech-to-text model")}</span><input className="input" value={speechModel} placeholder="whisper-1" title={t("For voice input. Leave blank for whisper-1.")} onChange={(event) => setSpeechModel(event.target.value)} /></label>
-      {settings.hasKey && <button type="button" className="agent-link agent-remove-key" disabled={busy} onClick={() => void save("")}>{t("Remove saved key")}</button>}
-    </div>}
+    <button type="button" className="agent-add-provider" disabled={full} onClick={() => setEditing("new")}>
+      <Glyph name="plus" className="sm" />{t("Add a provider")}
+    </button>
+    {full && <p className="agent-settings-hint">{t("You can save up to {count} providers.", { count: MAX_PROVIDERS })}</p>}
     <p className="agent-settings-hint">{t("Page content the agent reads is sent to the model you choose.")}</p>
     {error && <div className="agent-error" role="alert">{error}</div>}
     <div className="agent-settings-actions">
       <button type="button" className="btn ghost sm" onClick={onClose}>{t("Cancel")}</button>
-      <button type="submit" className="btn primary sm" disabled={busy || (source === "own" && (!baseUrl.trim() || !model.trim()))}>{busy ? t("Saving…") : t("Save")}</button>
+      <button type="submit" className="btn primary sm" disabled={busy} aria-busy={busy}>{busy ? t("Saving…") : t("Save")}</button>
+    </div>
+  </form>;
+}
+
+/** Adds a provider, or edits or deletes one. The API key is write-only: the form never shows it. */
+function ProviderForm({ provider, onBack, onDone }: {
+  provider: AgentProviderView | null;
+  onBack: () => void;
+  /** Saved (with the provider's id) or deleted (null). */
+  onDone: (settings: AgentSettingsView, savedId: string | null) => void;
+}) {
+  const { t } = useTranslation();
+  const [kind, setKind] = useState<AgentProviderKind>(provider?.kind ?? "openai");
+  const [name, setName] = useState(provider?.name ?? PROVIDER_KINDS[0]!.name);
+  // Built-in kinds use the server the backend knows, so only a custom server keeps a URL here.
+  const [baseUrl, setBaseUrl] = useState(provider?.kind === "custom" ? provider.baseUrl : "");
+  const [model, setModel] = useState(provider?.model ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [speechModel, setSpeechModel] = useState(provider?.speechModel ?? "");
+  const [busy, setBusy] = useState<"save" | "delete" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const preset = PROVIDER_KINDS.find((item) => item.kind === kind)!;
+  const custom = kind === "custom";
+  const speech = hasSpeechEndpoint(kind);
+
+  // On success the form unmounts, so only a failure clears the busy state.
+  const run = async (what: "save" | "delete", work: () => Promise<void>) => {
+    setBusy(what); setError(null);
+    try { await work(); } catch (failure) { setError(settingsError(failure, t)); setBusy(null); }
+  };
+  /** `key` undefined keeps the saved key, "" removes it. */
+  const save = (key: string | undefined) => void run("save", async () => {
+    const result = await saveAgentProvider({
+      ...(provider ? { id: provider.id } : {}), kind, name: name.trim(), model: model.trim(),
+      ...(custom ? { baseUrl: baseUrl.trim() } : {}),
+      ...(key !== undefined ? { apiKey: key } : {}),
+      ...(speech ? { speechModel: speechModel.trim() } : {}),
+    });
+    onDone(result.settings, result.provider.id);
+  });
+  const remove = () => {
+    if (!provider || !confirm(t("Delete the provider {name} and its saved API key?", { name: provider.name }))) return;
+    void run("delete", async () => onDone(await deleteAgentProvider(provider.id), null));
+  };
+
+  return <form className="agent-settings" aria-busy={!!busy} onSubmit={(event) => { event.preventDefault(); save(apiKey.trim() || undefined); }}>
+    <div className="agent-provider-head">
+      <button type="button" className="agent-iconbtn" title={t("Back")} aria-label={t("Back to the model list")} disabled={!!busy} onClick={onBack}>
+        <Glyph name="chevronLeft" />
+      </button>
+      <strong>{provider ? t("Edit provider") : t("Add a provider")}</strong>
+    </div>
+    <div role="radiogroup" aria-label={t("Provider type")} className="agent-kinds">
+      {PROVIDER_KINDS.map((item) => <label key={item.kind} className={`agent-kind${kind === item.kind ? " on" : ""}`}>
+        <input type="radio" name="agent-provider-kind" checked={kind === item.kind}
+          onChange={() => { setName((current) => providerNameForKind(current, kind, item.kind)); setKind(item.kind); }} />
+        <span>{kindLabel(item.kind, t)}</span>
+      </label>)}
+    </div>
+    {custom && <p className="agent-settings-hint">{t("Any OpenAI-compatible server such as Ollama, LM Studio or OpenRouter.")}</p>}
+    <div className="agent-own">
+      <label className="fld"><span>{t("Name")}</span><input className="input" value={name} maxLength={40} placeholder={custom ? "Ollama" : preset.name}
+        autoFocus onChange={(event) => setName(event.target.value)} /></label>
+      {custom && <label className="fld"><span>{t("Server URL")}</span><input className="input" value={baseUrl} placeholder="http://localhost:11434/v1"
+        spellCheck={false} onChange={(event) => setBaseUrl(event.target.value)} /></label>}
+      <label className="fld"><span>{t("Model")}</span><input className="input" value={model} placeholder={preset.model}
+        spellCheck={false} onChange={(event) => setModel(event.target.value)} /></label>
+      <label className="fld"><span>{t("API key")}</span><input className="input" type="password" autoComplete="off" value={apiKey}
+        placeholder={provider?.hasKey ? t("Saved. Leave blank to keep it.") : custom ? t("Optional") : t("Paste the key from your provider")}
+        onChange={(event) => setApiKey(event.target.value)} /></label>
+      {speech && <label className="fld"><span>{t("Speech-to-text model")}</span><input className="input" value={speechModel} placeholder="whisper-1"
+        spellCheck={false} title={t("For voice input. Leave blank for whisper-1.")} onChange={(event) => setSpeechModel(event.target.value)} /></label>}
+      {provider?.hasKey && <button type="button" className="agent-link agent-remove-key" disabled={!!busy} onClick={() => save("")}>{t("Remove saved key")}</button>}
+    </div>
+    {error && <div className="agent-error" role="alert">{error}</div>}
+    <div className="agent-settings-actions">
+      {provider && <button type="button" className="btn danger sm agent-provider-delete" disabled={!!busy} aria-busy={busy === "delete"} onClick={remove}>
+        {busy === "delete" ? t("Deleting…") : t("Delete")}
+      </button>}
+      <button type="button" className="btn ghost sm" disabled={!!busy} onClick={onBack}>{t("Cancel")}</button>
+      <button type="submit" className="btn primary sm" disabled={!!busy || !name.trim() || !model.trim() || (custom && !baseUrl.trim())}
+        aria-busy={busy === "save"}>{busy === "save" ? t("Saving…") : t("Save")}</button>
     </div>
   </form>;
 }

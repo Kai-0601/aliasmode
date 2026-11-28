@@ -17,3 +17,10 @@ v0.1.0-beta.76-fork.2  2026-11-28
 Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features）。
 主要變化：新增供應商儲存及刪除路由；切換供應商只影響下一輪。變更伺服器來源時不得沿用未明確提供的金鑰。語音轉文字支援 OpenAI 與提供相容端點的自訂伺服器。
 驗證：指定 Bun 測試 285 通過、0 失敗，後端型別檢查無錯誤。全專案型別檢查仍有 6 筆 web/agent.tsx 的舊設定欄位錯誤，待前端套用共用契約。未以真實供應商金鑰驗證。
+
+v0.1.0-beta.76-fork.3  2026-11-28
+摘要：智慧體模型選單可新增、編輯、刪除及選用多個 OpenAI、Gemini、Claude 或自訂供應商；完整頁面的對話清單可拖曳或用鍵盤調整寬度。
+Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features）。
+主要變化：web/agent.tsx 模型選單改為「清單／供應商表單」兩種狀態切換，金鑰只寫不讀，語音轉文字模型改為每個供應商各自設定，語音輸入依使用中供應商種類判斷；新增可拖曳、可鍵盤操作的分隔線，寬度存於 aliasmode.agent.historyWidth。web/api.ts 新增 saveAgentProvider、deleteAgentProvider。新增 22 個繁中／簡中字串，移除不再使用的「Your own model (advanced)」。
+驗證：bunx tsc --noEmit 通過；bun test web/ dashboard-ui.test.ts ui.test.ts 402 通過、0 失敗；i18n:locales:check 與 sync-zh-tw.py --check 通過；以 Playwright 在本機伺服器（暫存 state root）實測繁中淺色與深色主題、完整頁面與側面板、供應商新增／編輯／刪除與錯誤顯示、拖曳與鍵盤操作。
+限制：未以真實供應商金鑰呼叫模型；未以真實麥克風測試語音輸入；ru-RU 仍留有一筆已不使用的舊字串（不影響測試與顯示）。

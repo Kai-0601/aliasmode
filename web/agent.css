@@ -4,7 +4,7 @@
 /* Page frame ----------------------------------------------------------------- */
 .workspace.agent-page { flex-direction: row; }
 .agent-history {
-  flex: 0 0 252px; display: flex; flex-direction: column; gap: 6px; min-height: 0;
+  flex: 0 0 var(--agent-history-w, 252px); display: flex; flex-direction: column; gap: 6px; min-height: 0;
   padding: 12px 10px; background: var(--surface-sunken); border-right: 1px solid var(--line-soft);
 }
 .agent-newchat {
@@ -17,6 +17,21 @@
 .agent-newchat:hover { background: var(--surface-hover); border-color: var(--line-strong); }
 .agent-history .agent-chats { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 .agent-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--surface); }
+
+/* The line between the chat list and the chat. The element has no width of its own: a wider
+   ::before takes the pointer, a 2px ::after over the list's border shows hover, focus and drag. */
+.agent-resizer { position: relative; z-index: 3; flex: 0 0 0; width: 0; cursor: ew-resize; touch-action: none; outline: none; }
+.agent-resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: -5px; width: 10px; }
+.agent-resizer::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: -2px; width: 3px; border-radius: 2px;
+  background: var(--accent-fill); opacity: 0; pointer-events: none;
+  transition: opacity .15s var(--ease);
+}
+/* Hover waits a moment, so moving the pointer across the line does not flash it. */
+.agent-resizer:hover::after { opacity: .55; transition-delay: .15s; }
+.agent-resizer:focus-visible::after, .agent-page.resizing .agent-resizer::after { opacity: 1; transition-delay: 0s; }
+.agent-page.resizing { cursor: ew-resize; user-select: none; -webkit-user-select: none; }
+.agent-page.resizing .agent-history, .agent-page.resizing .agent-main { pointer-events: none; }
 
 /* Chat history ---------------------------------------------------------------- */
 .agent-chats h4 { margin: 0; padding: 14px 10px 5px; color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: 0; }
@@ -277,7 +292,10 @@
 .agent-model-chip .icon:first-child { color: var(--accent); }
 .agent-model-chip .icon:last-child { color: var(--faint); }
 .agent-model-chip:hover:not(:disabled), .agent-model-chip[aria-expanded="true"] { background: var(--surface-hover); }
-.agent-model-pop { top: calc(100% + 6px); left: 0; width: 360px; padding: 14px; line-height: 1.5; text-align: left; }
+.agent-model-pop {
+  top: calc(100% + 6px); left: 0; width: 360px; max-height: calc(100vh - 96px); padding: 14px;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; line-height: 1.5; text-align: left;
+}
 .agent-model-pop.up { top: auto; bottom: calc(100% + 8px); transform-origin: bottom left; }
 .agent-settings { display: flex; flex-direction: column; gap: 12px; }
 .agent-sources { display: flex; flex-direction: column; gap: 8px; }
@@ -295,6 +313,37 @@
 .agent-source small { color: var(--muted); font-size: 12px; }
 .agent-source-check { color: var(--accent); opacity: 0; }
 .agent-source.on .agent-source-check { opacity: 1; }
+.agent-source small, .agent-source strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Up to 20 providers: the list scrolls, the actions below it stay in view. */
+.agent-sources { max-height: min(46vh, 360px); margin: -3px; padding: 3px; overflow-x: hidden; overflow-y: auto; }
+.agent-source-row { position: relative; }
+.agent-source-row .agent-source { padding-right: 46px; }
+.agent-source-edit { position: absolute; top: 50%; right: 6px; width: 30px; height: 30px; transform: translateY(-50%); }
+.agent-source-edit:hover { background: var(--surface-active); }
+.agent-add-provider {
+  display: flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 12px;
+  color: var(--ink-soft); background: none; border: 1px dashed var(--line-strong); border-radius: var(--r-md);
+  font-size: 13px; font-weight: 600; transition: background .12s var(--ease), color .12s var(--ease), border-color .12s var(--ease);
+}
+.agent-add-provider:hover:not(:disabled) { color: var(--ink); background: var(--surface-sunken); border-color: var(--faint); }
+.agent-add-provider:disabled { color: var(--faint); cursor: default; }
+.agent-provider-head { display: flex; align-items: center; gap: 4px; margin: -6px 0 -2px -8px; }
+.agent-provider-head strong { min-width: 0; overflow: hidden; color: var(--ink); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.agent-kinds {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 3px;
+  background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--r-md);
+}
+.agent-kind {
+  position: relative; display: grid; place-items: center; min-width: 0; height: 30px; padding: 0 6px;
+  color: var(--muted); border-radius: var(--r-sm); cursor: pointer; font-size: 12.5px; font-weight: 600;
+  transition: background .12s var(--ease), color .12s var(--ease);
+}
+.agent-kind span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-kind input { position: absolute; opacity: 0; pointer-events: none; }
+.agent-kind:hover { color: var(--ink); }
+.agent-kind.on { color: var(--ink); background: var(--surface); box-shadow: var(--sh-xs); }
+.agent-kind:has(input:focus-visible) { box-shadow: var(--ring); }
+.agent-settings-actions .agent-provider-delete { margin-right: auto; }
 .agent-own { display: flex; flex-direction: column; gap: 10px; }
 .agent-own .input { width: 100%; }
 .agent-remove-key { align-self: flex-start; font-size: 12px; }
@@ -437,14 +486,15 @@
 :root[data-theme="dark"] .agent-launcher-dot { border-color: var(--bg); }
 :root[data-theme="dark"] .agent-launcher::after { background: var(--surface-active); color: var(--ink); }
 :root[data-theme="dark"] .agent-panel { box-shadow: -18px 0 48px rgba(0, 0, 0, .5); }
+:root[data-theme="dark"] .agent-kind.on { background: var(--surface-active); }
 
 @media (max-width: 980px) {
-  .agent-history { flex-basis: 210px; }
   .agent-suggestions { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .agent-panel, .agent-launcher, .agent-launcher-dot, .agent-avatar.live, .agent-jump { animation: none; }
+  .agent-resizer::after, .agent-kind, .agent-add-provider { transition: none; }
   .agent-shimmer { animation: none; color: var(--muted); background: none; }
   .agent-suggestions button:hover, .agent-launcher:hover { transform: none; }
 }
