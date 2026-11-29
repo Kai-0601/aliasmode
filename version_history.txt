@@ -51,3 +51,10 @@ Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features，基準 09a7
 主要變化：儲存供應商、聊天回覆與轉錄結果共用金鑰判斷，只有完全相等的 lm-studio 比照短金鑰處理。轉錄 404 的 JSON 本文若含有效錯誤訊息，保留原有金鑰遮罩與 200 字上限；否則回報沒有語音轉文字端點（502）。聊天 404 與轉錄其他狀態碼維持原行為。
 驗證：bunx tsc --noEmit 通過；bun test agent-runner.test.ts ui.test.ts 為 312 通過、0 失敗（3 檔）；bun test web/ agent-runner.test.ts dashboard-ui.test.ts ui.test.ts agent/mcp-host.test.ts 為 482 通過、0 失敗（16 檔）。三項結束碼皆為 0。
 限制：以注入的 fetch 與假金鑰驗證；未使用真實金鑰、未驗證真實供應商、麥克風或桌面版，未執行整套 bun test。
+
+v0.1.0-beta.77-fork.8  2026-11-29
+摘要：移除俄文語言檔中已不使用的舊字串。
+Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features，基準 3e2de1e）
+主要變化：web/locales/ru-RU.json 移除「Your own model (advanced)」（原始碼已無此 t() 字串）。移除後 ru-RU 為 907 個鍵，沒有 zh-TW.json 所沒有的鍵；fork 新增字串在俄文仍回退英文。
+驗證：bunx tsc --noEmit；bun test web/ agent-runner.test.ts dashboard-ui.test.ts ui.test.ts agent/mcp-host.test.ts；bun run i18n:locales:check；python scripts/sync-zh-tw.py --check。
+限制：未補 ru-RU 缺少的 fork 新字串；未執行整套 bun test。

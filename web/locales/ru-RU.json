@@ -660,7 +660,6 @@
   "Send": "Отправить",
   "AliasMode AI (recommended)": "AliasMode AI (рекомендуется)",
   "Uses your free monthly credits, then your workspace balance.": "Сначала тратит бесплатные кредиты месяца, затем баланс рабочего пространства.",
-  "Your own model (advanced)": "Своя модель (для опытных)",
   "Any OpenAI-compatible server such as Ollama, LM Studio or OpenRouter.": "Любой OpenAI-совместимый сервер, например Ollama, LM Studio или OpenRouter.",
   "Server URL": "URL сервера",
   "API key": "API-ключ",
