@@ -528,8 +528,6 @@ describe("voice input", () => {
     expect(form.get("prompt")).toBeNull();
     expect((form.get("file") as File).name).toBe("speech.m4a");
 
-    const missing = ownModelTranscribe({ baseUrl: "http://x/v1", model: "m" }, (async () => new Response("no", { status: 404, headers: { "content-type": "text/plain" } })) as unknown as typeof fetch);
-    await expect(missing({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toThrow("Your model server answered 404: no");
     const down = ownModelTranscribe({ baseUrl: "http://x/v1", model: "m" }, (async () => { throw new Error("refused"); }) as unknown as typeof fetch);
     await expect(down({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toThrow("did not answer");
   });
@@ -591,7 +589,8 @@ describe("model providers", () => {
     expect(agent.saveProvider({ ...input, id: provider.id }).provider.hasKey).toBe(true);
   });
 
-  test.each(["ollama", "v1", "lm-studio"])("uses the eight-character threshold for %s", async (key) => {
+  test.each([["ollama", false], ["v1", false], ["lm-studio", false], ["nine-char", true], ["LM-Studio", true]] as const)(
+    "checks saved fields and model replies for %s (private: %s)", async (key, isPrivate) => {
     const reply = `running ${key}`;
     const { agent } = runner(async () => ({ message: { role: "assistant", content: "" } }), {
       ownChat: (s) => ownModelChat(s, (async () => Response.json({ choices: [{ message: { role: "assistant", content: reply } }] })) as unknown as typeof fetch),
@@ -599,11 +598,11 @@ describe("model providers", () => {
     const local = { kind: "custom", name: "Local", baseUrl: "http://localhost/v1", model: "model" };
     agent.saveProvider({ ...local, apiKey: key });
     const add = () => agent.saveProvider({ ...local, name: reply });
-    if (key.length < 8) expect(add().provider.name).toBe(reply);
+    if (!isPrivate) expect(add().provider.name).toBe(reply);
     else expect(add).toThrow("Keep API keys in the API key field only");
     agent.saveSettings({ source: "own" });
     const done = await settled(agent, agent.start("hi").id);
-    if (key.length < 8) expect(done.messages.at(-1)?.content).toBe(reply);
+    if (!isPrivate) expect(done.messages.at(-1)?.content).toBe(reply);
     else expect(done.error).toBe("Provider response contained private credentials");
   });
 
@@ -665,6 +664,36 @@ describe("model providers", () => {
     });
     const saved = JSON.parse(readFileSync(join(root, "agent", "local", "conversations", `${id}.json`), "utf8"));
     expect(saved.messages.slice(0, -1)).toEqual(before.messages);
+  });
+
+  test.each([
+    ["text/plain", "404 page not found"], ["text/html", "<html>Not Found</html>"], ["text/plain", ""],
+    ["application/json", '{"detail":"Not Found"}'], ["application/json", '{"message":"  "}'],
+  ])("reports a missing transcription endpoint for 404 %s %j", async (type, body) => {
+    const fail = (async () => new Response(body, { status: 404, headers: { "content-type": type } })) as unknown as typeof fetch;
+    const transcribe = ownModelTranscribe({ baseUrl: "https://mock.test", model: "m" }, fail);
+    await expect(transcribe({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toMatchObject({
+      status: 502, message: "Your model server has no speech-to-text endpoint",
+    });
+  });
+
+  test.each([
+    [{ error: { message: "no such model" } }, "no such model"], [{ error: "Unexpected endpoint" }, "Unexpected endpoint"],
+    [{ error: { message: "" }, message: `unknown fixture-key ${"x".repeat(210)}` }, `unknown [REDACTED] ${"x".repeat(210)}`.slice(0, 200)],
+  ] as const)("preserves transcription 404 details for %j", async (body, expected) => {
+    const fail = (async () => Response.json(body, { status: 404 })) as unknown as typeof fetch;
+    const transcribe = ownModelTranscribe({ baseUrl: "https://mock.test", model: "m", apiKey: "fixture-key" }, fail);
+    await expect(transcribe({ bytes: new Uint8Array([1]), mime: "audio/webm" })).rejects.toMatchObject({
+      status: 502, message: `Your model server answered 404: ${expected}`,
+    });
+  });
+
+  test.each([["chat", 404], ["transcribe", 500]] as const)("preserves %s plain-text %i details", async (mode, status) => {
+    const fail = (async () => new Response("unavailable", { status, headers: { "content-type": "text/plain" } })) as unknown as typeof fetch;
+    const s = { baseUrl: "https://mock.test", model: "m" };
+    const promise = mode === "chat" ? ownModelChat(s, fail)({ messages: [], tools: [] }, new AbortController().signal)
+      : ownModelTranscribe(s, fail)({ bytes: new Uint8Array([1]), mime: "audio/webm" });
+    await expect(promise).rejects.toMatchObject({ status: 502, message: `Your model server answered ${status}: unavailable` });
   });
 
   test.each(["chat", "transcribe"])("%s reports redacted and truncated upstream details", async (mode) => {

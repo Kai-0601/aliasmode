@@ -329,7 +329,7 @@ export class AgentRunner {
     else current.providers.push(provider);
     // A key pasted into a display field or URL path would otherwise be returned by GET.
     for (const { apiKey: key } of current.providers) {
-      if (key && key.length >= 8 && current.providers.some((p) => [p.name, p.baseUrl, p.model, p.speechModel].some((v) => v.includes(key)))) {
+      if (isPrivateProviderKey(key) && current.providers.some((p) => [p.name, p.baseUrl, p.model, p.speechModel].some((v) => v.includes(key)))) {
         throw new AgentError("Keep API keys in the API key field only");
       }
     }
@@ -933,23 +933,31 @@ function modelTools(tools: AgentChatRequest["tools"], kind?: AgentProviderKind):
   return copy;
 }
 
-async function providerError(response: Response, key?: string): Promise<AgentError> {
+async function providerError(response: Response, key?: string, transcription = false): Promise<AgentError> {
   const text = await response.text().catch(() => "");
+  const transcription404 = transcription && response.status === 404;
   let message: unknown;
   try {
     const body = JSON.parse(text);
-    message = body?.error?.message ?? body?.error ?? body?.message;
+    message = transcription404
+      ? [body?.error?.message, body?.error, body?.message].find((v) => typeof v === "string" && v.trim())
+      : body?.error?.message ?? body?.error ?? body?.message;
   } catch {
-    if (response.headers.get("content-type")?.startsWith("text/plain")) message = text;
+    if (!transcription404 && response.headers.get("content-type")?.startsWith("text/plain")) message = text;
   }
+  if (transcription404 && !message) return new AgentError("Your model server has no speech-to-text endpoint", 502);
   let detail = typeof message === "string" ? message : "";
   if (key && detail.includes(key)) detail = key.length < 8 ? "" : detail.replaceAll(key, "[REDACTED]");
   detail = key && detail.includes(key) ? "" : detail.trim();
   return new AgentError(`Your model server answered ${response.status}${detail ? `: ${[...detail.slice(0, 400)].slice(0, 200).join("")}` : ""}`, 502);
 }
 
+function isPrivateProviderKey(key?: string): key is string {
+  return typeof key === "string" && key.length >= 8 && key !== "lm-studio";
+}
+
 function checkProviderReply(value: unknown, key?: string): void {
-  if (!key || key.length < 8) return;
+  if (!isPrivateProviderKey(key)) return;
   if (typeof value === "string" && value.includes(key)) throw new AgentError("Provider response contained private credentials", 502);
   if (value && typeof value === "object") {
     for (const field of Object.values(value)) checkProviderReply(field, key);
@@ -1014,7 +1022,7 @@ export function ownModelTranscribe(
     } catch {
       throw new AgentError("Your model server did not answer", 502);
     }
-    if (!response.ok) throw await providerError(response, settings.apiKey);
+    if (!response.ok) throw await providerError(response, settings.apiKey, true);
     const body = await response.json().catch(() => undefined) as any;
     if (typeof body?.text !== "string") throw new AgentError("Your model server sent no transcript", 502);
     checkProviderReply(body.text, settings.apiKey);

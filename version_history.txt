@@ -44,3 +44,10 @@ Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features，合併 2403
 主要變化：上游帶入 AliasMode Chromium 159、AliasMode Firefox 159.0-beta.43、新環境沿用本機 GPU 家族、依代理出口顯示位置、Remote MCP 立即回應 initialize 等。ui.ts、web/api.ts、web/app.tsx 由 Git 自動合併；web/locales/zh-CN.json 檔尾衝突保留雙方字串（上游的鍵在前）。web/locales/zh-TW.json 新增 6 個字串（CloakBrowser 145 與其預設版、AliasMode Chromium 159 與其預設版、約 215 MB 的下載說明、環境作業系統與本機不同時的警告），移除 3 個上游已不使用的字串。以 bun install --frozen-lockfile 重新套用上游更新的 playwright-core 修補，bun.lock 未變。
 驗證：bunx tsc --noEmit 通過；bun test web/ agent-runner.test.ts dashboard-ui.test.ts ui.test.ts agent/mcp-host.test.ts 為 470 通過、0 失敗；i18n:locales:check 與 sync-zh-tw.py --check 通過。逐檔執行全部 111 個測試檔（每檔 75 秒看門狗）：2,209 通過、30 略過、2 失敗，另 4 檔卡住。失敗為 proxy-check.test.ts 1 項（既有）與上游新增的 gpu-family.test.ts 1 項（本機耗時約 7 秒，超過預設 5 秒逾時；加 --timeout 30000 後 15 項全過）；卡住的 cloud-client、hub-client、playwright-patch、supabase-auth 與合併前相同。這些測試及其匯入的模組與上游完全一致。
 限制：bun test 一次跑整套在本機 330 秒仍未結束；未建置或安裝桌面版，未實際開啟 Chromium 159／Firefox 159；未以真實供應商金鑰與真實麥克風測試；ru-RU 未補 fork 新增字串。
+
+v0.1.0-beta.77-fork.7  2026-11-29
+摘要：修正 LM Studio 公開佔位金鑰遭誤擋，以及轉錄端點不存在時的錯誤訊息。
+Commit：見本筆紀錄所在提交（分支 zh-tw-agent-features，基準 09a79ed）
+主要變化：儲存供應商、聊天回覆與轉錄結果共用金鑰判斷，只有完全相等的 lm-studio 比照短金鑰處理。轉錄 404 的 JSON 本文若含有效錯誤訊息，保留原有金鑰遮罩與 200 字上限；否則回報沒有語音轉文字端點（502）。聊天 404 與轉錄其他狀態碼維持原行為。
+驗證：bunx tsc --noEmit 通過；bun test agent-runner.test.ts ui.test.ts 為 312 通過、0 失敗（3 檔）；bun test web/ agent-runner.test.ts dashboard-ui.test.ts ui.test.ts agent/mcp-host.test.ts 為 482 通過、0 失敗（16 檔）。三項結束碼皆為 0。
+限制：以注入的 fetch 與假金鑰驗證；未使用真實金鑰、未驗證真實供應商、麥克風或桌面版，未執行整套 bun test。
