@@ -328,8 +328,9 @@
   "Readable TXT, CSV, JSON, or XLSX exports from AdsPower, GoLogin, Multilogin, Dolphin Anty, HideMyAcc, Incogniton, Donut, and similar browsers": "可讀的 TXT、CSV、JSON 或 XLSX 匯出檔案，來自 AdsPower、GoLogin、Multilogin、Dolphin Anty、HideMyAcc、Incogniton、Donut 及類似瀏覽器",
   "Chrome version": "Chrome 版本",
   "CloakBrowser 146 (default)": "CloakBrowser 146（預設）",
-  "AliasMode Chromium 155 (default)": "AliasMode Chromium 155（預設）",
-  "Downloads once (about 190 MB) on each computer that opens it.": "每台開啟它的電腦只需下載一次（約 190 MB）。",
+  "CloakBrowser 145 (default)": "CloakBrowser 145（預設）",
+  "AliasMode Chromium 159 (default)": "AliasMode Chromium 159（預設）",
+  "Downloads once (about 215 MB) on each computer that opens it.": "每台開啟它的電腦只需下載一次（約 215 MB）。",
   "CloakBrowser profiles on one computer can be linked to each other. Use AliasMode Chromium or AliasMode Firefox for separate identities.": "同一台電腦上的 CloakBrowser 環境可能會被相互關聯。如需相互獨立的身分，請使用 AliasMode Chromium 或 AliasMode Firefox。",
   "User agent": "使用者代理",
   "Browser version": "瀏覽器版本",
@@ -1179,9 +1180,10 @@
   "skipped: profile closed": "已跳過：環境已關閉",
   "Official": "官方",
   "Ask AI to fix this script": "讓 AI 修復此指令碼",
-  "AliasMode Chromium 155": "AliasMode Chromium 155",
+  "AliasMode Chromium 159": "AliasMode Chromium 159",
   "CPU": "CPU",
   "CloakBrowser 146": "CloakBrowser 146",
+  "CloakBrowser 145": "CloakBrowser 145",
   "Effective access: {permission}": "實際權限：{permission}",
   "Folder access includes all subfolders. The strongest grant applies.": "資料夾權限涵蓋所有子資料夾，並以最高的授權為準。",
   "Folder path": "資料夾路徑",
@@ -1265,5 +1267,6 @@
   "Your model server sent no answer": "模型伺服器沒有傳回答覆",
   "Your model server sent no transcript": "模型伺服器沒有傳回轉錄文字",
   "Your model server answered {status}": "模型伺服器回應 {status}",
-  "Your model server answered {status}: {detail}": "模型伺服器回應 {status}：{detail}"
+  "Your model server answered {status}: {detail}": "模型伺服器回應 {status}：{detail}",
+  "Less safe on strict sites like Amazon, Nike and Google.": "在 Amazon、Nike、Google 等檢查嚴格的網站上較不安全。"
 }
