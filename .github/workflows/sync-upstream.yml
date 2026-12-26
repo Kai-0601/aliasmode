@@ -1,0 +1,19 @@
+name: Sync main from upstream
+
+on:
+  schedule:
+    - cron: "23 1 * * *" # 09:23 台北時間
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.repository == 'Kai-0601/aliasmode'
+    runs-on: ubuntu-latest
+    steps:
+      # 僅快轉；上游改到 .github/workflows 時 GITHUB_TOKEN 無權寫入，會失敗，改在本機依 FORK.md 同步。
+      - run: gh repo sync "$GITHUB_REPOSITORY" --source aliasmode/aliasmode --branch main
+        env:
+          GH_TOKEN: ${{ github.token }}

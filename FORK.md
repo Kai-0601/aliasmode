@@ -18,6 +18,8 @@ bun install --frozen-lockfile
 
 合併後執行 `bunx tsc --noEmit` 與受影響的 `bun test ./<檔案>`。本機整套 `bun test` 會卡住，需逐檔執行。
 
+`.github/workflows/sync-upstream.yml` 每天把 fork 的 `main` 快轉到上游（fork 預設分支須為 `custom`，排程才會執行）。它不合併到 `custom`。執行失敗時用上面的指令手動同步；公開倉庫 60 天沒有活動，GitHub 會停用排程，需到 Actions 頁重新啟用。
+
 ## 衝突與重複功能：以上游為準
 
 - 同一段程式衝突：採用上游版本，再把仍需要的自訂功能接回去。
