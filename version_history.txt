@@ -1,0 +1,5 @@
+版本：fork-1
+日期：2026-12-27
+摘要：重新 fork aliasmode/aliasmode，建立自訂分支 custom。
+Commit：本筆所在的提交
+主要變化：新增 FORK.md（跟隨上游與「重疊以上游為準」規則）與本版本紀錄。基準為上游 937c31b。
