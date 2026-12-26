@@ -20,7 +20,7 @@ if($what -in 'probes','all'){
 if($what -in 'lane1','lane2'){
  $o="$r\out\pr160"; New-Item -ItemType Directory -Force $o | Out-Null; $env:ONCE='1'; $env:SANDBOX='1'
  $who=if($what -eq 'lane1'){ [ordered]@{ stock=@($cft); win=@("$eng\chrome.exe",'--fingerprint=4242','--fingerprint-platform=windows')+$ai } } else { [ordered]@{ host=@("$eng\chrome.exe",'--fingerprint=4242','--fingerprint-platform=windows','--fingerprint-gpu-host','--fingerprint-noise=2,fonts=0')+$ai; mac=@("$eng\chrome.exe",'--fingerprint=4242','--fingerprint-platform=macos')+$ai } }
- foreach($q in 'caps','caps2','play','hlsl','shtest','nan2','relaxed','share','kmap','math'){ foreach($w in $who.Keys){ $env:PROBE="./$q.js"
+ foreach($q in 'caps','caps2','play','hlsl','shtest','nan2','relaxed','share','kmap','math','wgpu','tex','aud2'){ foreach($w in $who.Keys){ $env:PROBE="./$q.js"
   $a=@("$r\pr4\probes\p.mjs")+$who[$w]; $p=Start-Process "$node\node.exe" -WindowStyle Hidden -PassThru -ArgumentList ($a | % { '"'+$_+'"' }) -RedirectStandardOutput "$o\$w-$q.json" -RedirectStandardError "$o\$w-$q.err"
   if(!$p.WaitForExit(90000)){ & taskkill.exe /T /F /PID $p.Id | Out-Null; "timeout $w $q" } } }
  "$what done $((Get-ChildItem $o -Filter *.json | ? Length -gt 50).Count)"
@@ -30,7 +30,7 @@ if($what -in 'gates','all'){ $env:FIREFOX_BIN="$r\sf-$FFV\core\firefox.exe"; $ff
  Set-Location $app; & $bun scripts/gates/gates.mjs "chromium:$eng,firefox:$ffd" windows --only p,a,b --site "$r\site4" --out "$r\out\g160" --runtimes "$r\rt160" *> "$r\out\g160.txt"; "gates exit $LASTEXITCODE"; Set-TimeZone -Id $tz }
 if($what -in 'tests','all'){
  $env:PYTHONPATH="$repo\python"; Set-Location "$repo\tests"
- $parts=@('test_profile.py test_browser_answers.py','test_webgl_geometry.py test_webgpu_vertices.py','test_stock_parity.py test_claims_hold.py test_call_codecs.py','test_gpu_catalogue.py test_host_mode.py test_second_display.py test_letters.py','test_media_devices.py test_window_badge.py','test_readback.py test_windows_fonts.py test_claimed_system.py')
+ $parts=@('test_profile.py test_browser_answers.py','test_webgl_geometry.py test_webgpu_vertices.py','test_stock_parity.py test_claims_hold.py test_call_codecs.py','test_gpu_catalogue.py test_host_mode.py test_second_display.py test_letters.py','test_media_devices.py test_window_badge.py','test_readback.py test_windows_fonts.py test_claimed_system.py','test_webgpu_textures.py test_texture_formats.py test_answers_per_system.py')
  $n=0; $p=foreach($f in $parts){ $n++; $f=($f.Split(' ') | ? { Test-Path $_ }) -join ' '; Start-Process "$r\py\python.exe" -WindowStyle Hidden -PassThru -ArgumentList "-m pytest -q --tb=short -rf -p no:cacheprovider --modes=bare --personas=windows --binary `"$eng\chrome.exe`" $f" -RedirectStandardOutput "$r\out\t160-$n.txt" -RedirectStandardError "$r\out\t160-$n.err"; if($n % 3 -eq 0){ Start-Sleep 60 } }
  $p | Wait-Process -Timeout 900 -ErrorAction SilentlyContinue
  Get-ChildItem "$r\out\t160-*.txt" | % { "$($_.Name): $((Get-Content $_)[-1])"; Get-Content $_ | Select-String '^FAILED' | % { "  $_".Substring(0,[Math]::Min(200,"  $_".Length)) } }
