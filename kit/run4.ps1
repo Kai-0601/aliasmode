@@ -14,8 +14,8 @@ if($what -in 'checkers','all'){                       # alone on the desktop: it
  Set-Location $app; & $bun "$r\look\jobs.ts" ($app -replace '\\','/') "$r\out\jobs.json"; & "$r\py\python.exe" "$r\look\checkers.py" "$r\out\jobs.json" "$r\out\look" 3
 }
 if($what -in 'probes','all'){
- $w=foreach($l in 'lane1','lane2'){ Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File C:\gputest\run4.ps1 $l" -RedirectStandardOutput "$r\out\$l.txt" }
- $w | Wait-Process -Timeout 600; Get-Content "$r\out\lane1.txt","$r\out\lane2.txt"
+ $w=foreach($l in 'lane1','lane2','lane3'){ Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File C:\gputest\run4.ps1 $l" -RedirectStandardOutput "$r\out\$l.txt" }
+ $w | Wait-Process -Timeout 600; Get-Content "$r\out\lane1.txt","$r\out\lane2.txt","$r\out\lane3.txt"
 }
 if($what -in 'lane1','lane2'){
  $o="$r\out\pr160"; New-Item -ItemType Directory -Force $o | Out-Null; $env:ONCE='1'; $env:SANDBOX='1'
@@ -24,6 +24,20 @@ if($what -in 'lane1','lane2'){
   $a=@("$r\pr4\probes\p.mjs")+$who[$w]; $p=Start-Process "$node\node.exe" -WindowStyle Hidden -PassThru -ArgumentList ($a | % { '"'+$_+'"' }) -RedirectStandardOutput "$o\$w-$q.json" -RedirectStandardError "$o\$w-$q.err"
   if(!$p.WaitForExit(90000)){ & taskkill.exe /T /F /PID $p.Id | Out-Null; "timeout $w $q" } } }
  "$what done $((Get-ChildItem $o -Filter *.json | ? Length -gt 50).Count)"
+}
+if($what -eq 'lane3'){                                 # clocks that count from the same moment in two starts tell when the computer was started
+ $o="$r\out\boot"; New-Item -ItemType Directory -Force $o,"$app\scripts\fflook" | Out-Null; $env:ONCE='1'; $env:SANDBOX='1'; $env:LATE='100000'; $env:PROBES='boot'; $env:PROBE='./boot.js'
+ Copy-Item "$r\look\fflook.ts","$r\pr4\probes\boot.js" "$app\scripts\fflook\"; $ff=(Get-ChildItem "$r\ff-$FFTAG" -Recurse -Filter aliasmode.exe)[0].FullName
+ $env:MOREPREFS='["\"media.autoplay.default\", 0","\"media.autoplay.blocking_policy\", 0","\"media.navigator.streams.fake\", true","\"media.navigator.permission.disabled\", true","\"dom.webgpu.enabled\", true"]'
+ $m=@('--autoplay-policy=no-user-gesture-required','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'); if(!((Get-CimInstance Win32_VideoController | % Name) -match 'NVIDIA|AMD|Radeon|Intel')){ $m+='--enable-unsafe-webgpu','--ignore-gpu-blocklist' }
+ $who=[ordered]@{ stock=@($cft,'--disable-field-trial-config')+$m; windows=@("$eng\chrome.exe",'--fingerprint=4242','--fingerprint-platform=windows')+$ai+$m }
+ foreach($i in 1,2){ foreach($w in $who.Keys){
+  $c=Start-Process "$node\node.exe" -WindowStyle Hidden -PassThru -ArgumentList (@("$r\pr4\probes\p.mjs")+$who[$w] | % { '"'+$_+'"' }) -RedirectStandardOutput "$o\chromium-$w-$i.json" -RedirectStandardError "$o\chromium-$w-$i.err"
+  if(!$c.WaitForExit(90000)){ & taskkill.exe /T /F /PID $c.Id | Out-Null; "timeout chromium $w" }
+  $x=if($w -eq 'stock'){"$r\sf-$FFV\core\firefox.exe"}else{$ff}; $c=Start-Process $bun -WorkingDirectory $app -WindowStyle Hidden -PassThru -ArgumentList "scripts/fflook/fflook.ts `"$o\firefox-$w-$i.json`" `"$x`" $w" -RedirectStandardOutput "$o\firefox-$w-$i.log" -RedirectStandardError "$o\firefox-$w-$i.err"
+  if(!$c.WaitForExit(120000)){ & taskkill.exe /T /F /PID $c.Id | Out-Null; "timeout firefox $w" } } }
+ "the computer was started at $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('MM-dd HH:mm:ss.fff'))"
+ & "$r\py\python.exe" "$r\look\two.py" $o; & "$r\py\python.exe" "$r\look\cardclock.py" $o
 }
 if($what -in 'gates','all'){ $env:FIREFOX_BIN="$r\sf-$FFV\core\firefox.exe"; $ffd=(Get-ChildItem "$r\ff-$FFTAG" -Recurse -Filter aliasmode.exe)[0].DirectoryName
  $tz=(Get-TimeZone).Id; Set-TimeZone -Id 'Central Standard Time'   # the zone that the gates' profiles claim, so stock shows it too
