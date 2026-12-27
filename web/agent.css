@@ -331,6 +331,7 @@
 button.agent-source { width: 100%; color: inherit; background: none; text-align: left; }
 button.agent-source:hover:not(:disabled) { background: var(--surface-sunken); }
 button.agent-source.on, button.agent-source.on:hover:not(:disabled) { background: var(--accent-soft); }
+.agent-source .agent-add { display: flex; align-items: center; }
 .agent-source strong .icon { margin-right: 6px; vertical-align: -2px; color: var(--accent); }
 .agent-source :is(strong, small) { overflow-wrap: anywhere; }
 .agent-connection { display: flex; align-items: center; gap: 2px; }

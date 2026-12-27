@@ -462,7 +462,7 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
   const listMethod = method === "each" || method === "spread";
   /** Saved proxies a replacement can take: a dead one is never handed out. */
   const spare = rows.filter((row) => row.pool && row.status !== "failed" && (!assign || assign.pool.includes(row.key))).length;
-  const fromSaved = listMethod && source === "saved" && spare > 0;
+  const fromSaved = !!assign || (listMethod && source === "saved" && spare > 0);
   const chosenSaved = chosen.filter((row) => row.pool);
   const chosenUsed = chosen.filter((row) => !row.pool);
 
@@ -962,7 +962,7 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
       <div className="modal-foot">
         {!preview ? <>
           <button type="button" className="btn ghost" disabled={busy === "apply"} onClick={closeReplace}>{t("Cancel")}</button>
-          <button type="button" className="btn primary" disabled={!!busy || !target.ids.length || (!fromSaved && !input.trim())} onClick={() => void makePreview()}>{busy === "preview" ? t("Preparing preview…") : t("Preview changes")}</button>
+          <button type="button" className="btn primary" disabled={!!busy || !target.ids.length || (fromSaved ? !spare : !input.trim())} onClick={() => void makePreview()}>{busy === "preview" ? t("Preparing preview…") : t("Preview changes")}</button>
         </> : applied ? <button type="button" className="btn primary" disabled={!!busy} onClick={closeReplace}>{t("Done")}</button> : <>
           <button type="button" className="btn ghost" disabled={!!busy} onClick={invalidatePreview}>{t("Back")}</button>
           <button type="button" className="btn primary" disabled={!!busy || !ready} onClick={() => void apply()}>{busy === "apply" ? t("Applying…") : t("Apply {count} changes", { count: ready.toLocaleString() })}</button>

@@ -963,7 +963,7 @@ function ModelList({ models, active, onEdit, onSaved, onClose }: {
       </div>)}
     </div>}
     <button type="button" className="agent-source agent-add-ai" disabled={busy} onClick={() => onEdit(null)}>
-      <span><strong><Glyph name="plus" className="sm" />{t("Add AI")}</strong><small>{t("Use your key from OpenAI, Claude, Gemini and others, or a model on your computer.")}</small></span>
+      <span><strong className="agent-add"><Glyph name="plus" className="sm" />{t("Add AI")}</strong><small>{t("Use your key from OpenAI, Claude, Gemini and others, or a model on your computer.")}</small></span>
     </button>
     {error && <div className="agent-error" role="alert">{error}</div>}
   </div>;
