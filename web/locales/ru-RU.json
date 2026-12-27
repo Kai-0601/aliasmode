@@ -1583,5 +1583,16 @@
   "The link from your proxy provider that gives a new IP when it is opened. It stays on this computer.": "Ссылка от вашего прокси-провайдера, открытие которой даёт новый IP. Она хранится только на этом компьютере.",
   "Remove link": "Удалить ссылку",
   "Changing the IP of {name}…": "Меняем IP профиля «{name}»…",
-  "Change the IP of {profile}": "Сменить IP профиля «{profile}»"
+  "Change the IP of {profile}": "Сменить IP профиля «{profile}»",
+  "Drag to change the width. Double-click for the default.": "Перетащите, чтобы изменить ширину. Двойной щелчок вернёт ширину по умолчанию.",
+  "Width of the chat list": "Ширина списка чатов",
+  "Width of the chat": "Ширина чата",
+  "Width of the agent panel": "Ширина панели агента",
+  "Delete AI": "Удалить ИИ",
+  "Delete “{name}” and its saved key?": "Удалить «{name}» и сохранённый ключ?",
+  "Delete {name}": "Удалить {name}",
+  "Add AI": "Добавить ИИ",
+  "Edit AI": "Изменить ИИ",
+  "For example, Work": "Например, Работа",
+  "Shown in the model menu. Leave blank to use the model name.": "Показывается в меню моделей. Оставьте пустым, чтобы использовать название модели."
 }

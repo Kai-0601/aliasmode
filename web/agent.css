@@ -2,7 +2,7 @@
    Both views render the same chat (.agent-chat); the panel adds .compact. */
 
 /* Page frame ----------------------------------------------------------------- */
-.workspace.agent-page { flex-direction: row; --agent-history-w: 264px; }
+.workspace.agent-page { flex-direction: row; --agent-history-w: min(var(--agent-history-set, 264px), max(200px, 100vw - 600px)); }
 /* The chat list keeps one width, whatever the titles; hidden, it slides shut and the chat takes the room. */
 .agent-history {
   flex: 0 0 var(--agent-history-w); width: var(--agent-history-w); min-width: 0; min-height: 0; overflow: hidden;
@@ -45,6 +45,16 @@
   box-shadow: var(--sh-xs, 0 1px 2px rgba(var(--shadow-rgb), .05)); animation: fade-in .2s ease-out;
 }
 .agent-rail .agent-iconbtn { width: 28px; height: 28px; }
+/* Lines the user can drag to change a width. The line shows on hover; the short grip always does. */
+.resize-handle { position: relative; z-index: 4; flex: 0 0 9px; width: 9px; margin: 0 -5px 0 -4px; cursor: col-resize; touch-action: none; outline: none; }
+.resize-handle::before, .resize-handle::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); border-radius: 2px; transition: background .13s var(--ease); }
+.resize-handle::before { top: 0; bottom: 0; width: 2px; }
+.resize-handle::after { top: calc(50% - 16px); width: 4px; height: 32px; background: var(--line-strong); }
+.resize-handle:is(:hover, :focus-visible)::before, .resize-handle:is(:hover, :focus-visible)::after, [data-resizing] > .resize-handle::before { background: var(--accent); }
+.agent-column-handle { position: absolute; top: 0; bottom: 0; left: min(50% + var(--agent-column-set, 760px) / 2 + 6px, 100% - 24px); margin: 0; }
+.agent-panel-handle { position: absolute; top: 0; bottom: 0; left: 0; margin: 0 0 0 -4px; }
+.agent-page[data-resizing] .agent-history { transition: none; }
+.agent-page[data-resizing], .agent-panel[data-resizing] { cursor: col-resize; }
 /* In a narrow window the chat fills the width, so the buttons get a row of their own. */
 @container (max-width: 900px) { .agent-rail { position: static; align-self: flex-start; margin: 10px 0 0 10px; } }
 
@@ -92,12 +102,12 @@
 @keyframes agent-spin { to { transform: rotate(360deg); } }
 
 /* Chat ------------------------------------------------------------------------ */
-.agent-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; font-size: 14px; line-height: 1.65; }
+.agent-chat { --agent-column-w: var(--agent-column-set, 760px); flex: 1; min-height: 0; display: flex; flex-direction: column; font-size: 14px; line-height: 1.65; }
 .agent-cost { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .agent-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 14px); mask-image: linear-gradient(to bottom, transparent, #000 14px); }
 .agent-column {
   display: flex; flex-direction: column; gap: 28px;
-  width: min(760px, 100%); margin: 0 auto; padding: 28px 24px 40px;
+  width: min(var(--agent-column-w), 100%); margin: 0 auto; padding: 28px 24px 40px;
 }
 .agent-column.empty { min-height: 100%; justify-content: center; padding-top: 24px; }
 
@@ -108,9 +118,9 @@
 .agent-chat.start .agent-start-more { grid-row: 4; }
 /* height: the shared .empty class sets one. */
 .agent-chat.start .agent-column.empty { height: auto; min-height: 0; padding: 0 24px 26px; }
-.agent-chat.start .agent-dock { width: min(728px, 100%); padding-bottom: 0; }
+.agent-chat.start .agent-dock { width: min(var(--agent-column-w) - 32px, 100%); padding-bottom: 0; }
 .agent-chat.start .agent-composer textarea { min-height: 52px; }
-.agent-start-more { flex: 0 0 auto; width: min(728px, 100%); margin: 0 auto; padding: 22px 24px 0; }
+.agent-start-more { flex: 0 0 auto; width: min(var(--agent-column-w) - 32px, 100%); margin: 0 auto; padding: 22px 24px 0; }
 .agent-start-more .agent-suggestions { margin-top: 0; }
 .agent-start-more .agent-notice { margin: 14px 0 0; }
 
@@ -237,7 +247,7 @@
 .agent-muted { color: var(--muted); font-size: 12.5px; }
 
 /* Composer dock */
-.agent-dock { position: relative; flex: 0 0 auto; width: min(808px, 100%); margin: 0 auto; padding: 0 24px 14px; }
+.agent-dock { position: relative; flex: 0 0 auto; width: min(var(--agent-column-w) + 48px, 100%); margin: 0 auto; padding: 0 24px 14px; }
 .agent-jump {
   position: absolute; top: -50px; left: 50%; z-index: 2; transform: translateX(-50%);
   display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
@@ -317,6 +327,14 @@
 .agent-source small { color: var(--muted); font-size: 12px; }
 .agent-source-check { color: var(--accent); opacity: 0; }
 .agent-source.on .agent-source-check { opacity: 1; }
+.agent-models-head { margin: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+button.agent-source { width: 100%; color: inherit; background: none; text-align: left; }
+button.agent-source:hover:not(:disabled) { background: var(--surface-sunken); }
+button.agent-source.on, button.agent-source.on:hover:not(:disabled) { background: var(--accent-soft); }
+.agent-source strong .icon { margin-right: 6px; vertical-align: -2px; color: var(--accent); }
+.agent-source :is(strong, small) { overflow-wrap: anywhere; }
+.agent-connection { display: flex; align-items: center; gap: 2px; }
+.agent-connection .agent-source { flex: 1; min-width: 0; }
 .agent-own { display: flex; flex-direction: column; gap: 10px; }
 .agent-own .input { width: 100%; }
 .agent-remove-key { align-self: flex-start; font-size: 12px; }
@@ -411,7 +429,7 @@
 
 .agent-panel {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 55;
-  display: flex; flex-direction: column; width: min(420px, 100vw);
+  display: flex; flex-direction: column; width: min(var(--agent-panel-set, 420px), 100vw);
   background: var(--surface); border-left: 1px solid var(--line);
   box-shadow: -18px 0 48px rgba(var(--shadow-rgb), .12), -2px 0 8px rgba(var(--shadow-rgb), .04);
   animation: agent-panel-in .24s var(--ease);
@@ -437,6 +455,8 @@
 
 /* Compact chat in the panel */
 .agent-chat.compact { font-size: 14px; }
+/* The panel is as wide as the user makes it; the chat fills it. */
+.agent-chat.compact { --agent-column-w: 100%; }
 .agent-chat.compact .agent-column { gap: 22px; padding: 20px 16px 28px; }
 .agent-chat.compact .agent-turn.agent { grid-template-columns: 24px minmax(0, 1fr); gap: 10px; }
 .agent-chat.compact .agent-avatar { width: 24px; height: 24px; }
@@ -567,7 +587,7 @@
 :root[data-theme="dark"] .agent-panel { box-shadow: -18px 0 48px rgba(0, 0, 0, .5); }
 
 @media (max-width: 980px) {
-  .workspace.agent-page { --agent-history-w: 220px; }
+  .workspace.agent-page { --agent-history-w: min(var(--agent-history-set, 220px), 220px); }
 }
 @container (max-width: 620px) { .agent-suggestions { grid-template-columns: 1fr; } }
 

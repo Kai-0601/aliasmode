@@ -17,6 +17,8 @@ import type {
 import type { ScriptRun } from "../scripts.ts";
 import type { ScheduleJob, ScheduleState } from "../scheduler.ts";
 import type {
+  AgentConnectionView,
+  AgentModelState,
   AgentConversation,
   AgentConversationSummary,
   AgentMessage,
@@ -1360,6 +1362,8 @@ export async function fetchScriptLog(runId: string, offset: number): Promise<{ t
 
 // ---- AI agent -------------------------------------------------------------------
 export type {
+  AgentConnectionView,
+  AgentModelState,
   AgentConversation,
   AgentConversationSummary,
   AgentMessage,
@@ -1381,9 +1385,24 @@ async function agentRequest(path: string, init: RequestInit = {}): Promise<any> 
   return body;
 }
 
-export async function fetchAgent(): Promise<{ settings: AgentSettingsView; conversations: AgentConversationSummary[] }> {
+const agentModelState = (body: any): AgentModelState => ({ settings: body.settings, connections: body.connections, activeConnectionId: body.activeConnectionId });
+
+export async function fetchAgent(): Promise<{ models: AgentModelState; conversations: AgentConversationSummary[] }> {
   const body = await agentRequest("/ui/api/agent");
-  return { settings: body.settings, conversations: body.conversations };
+  return { models: agentModelState(body), conversations: body.conversations };
+}
+
+/** `id` null adds an AI and uses it. Without `apiKey` the saved key stays; an empty one removes it. */
+export async function saveAgentConnection(input: { id: string | null; name: string; baseUrl: string; model: string; apiKey?: string }): Promise<AgentModelState> {
+  return agentModelState(await agentRequest("/ui/api/agent/connections", { method: "POST", body: JSON.stringify(input) }));
+}
+
+export async function activateAgentConnection(id: string): Promise<AgentModelState> {
+  return agentModelState(await agentRequest(`/ui/api/agent/connections/${encodeURIComponent(id)}/activate`, { method: "POST", body: "{}" }));
+}
+
+export async function deleteAgentConnection(id: string): Promise<AgentModelState> {
+  return agentModelState(await agentRequest(`/ui/api/agent/connections/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" }));
 }
 
 /** Free allowance and wallet for AliasMode credits; null in Local mode or on an older Cloud. */
@@ -1436,11 +1455,11 @@ export async function answerAgentSecretRequest(id: string, answer: { callId: str
   return (await agentRequest(`/ui/api/agent/conversations/${encodeURIComponent(id)}/secret`, { method: "POST", body: JSON.stringify(answer) })).conversation;
 }
 
-export async function fetchAgentModels(input: { baseUrl: string; apiKey?: string }): Promise<string[]> {
+export async function fetchAgentModels(input: { id: string | null; baseUrl: string; apiKey?: string }): Promise<string[]> {
   return (await agentRequest("/ui/api/agent/models", { method: "POST", body: JSON.stringify(input) })).models ?? [];
 }
 
-export async function testAgentModel(input: { baseUrl: string; model: string; apiKey?: string }): Promise<void> {
+export async function testAgentModel(input: { id: string | null; baseUrl: string; model: string; apiKey?: string }): Promise<void> {
   await agentRequest("/ui/api/agent/settings/test", { method: "POST", body: JSON.stringify(input) });
 }
 

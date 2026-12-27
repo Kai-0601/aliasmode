@@ -1583,5 +1583,16 @@
   "The link from your proxy provider that gives a new IP when it is opened. It stays on this computer.": "代理服务商提供的链接，打开后即可获得新 IP。它仅保存在本机。",
   "Remove link": "删除链接",
   "Changing the IP of {name}…": "正在更换 {name} 的 IP…",
-  "Change the IP of {profile}": "更换 {profile} 的 IP"
+  "Change the IP of {profile}": "更换 {profile} 的 IP",
+  "Drag to change the width. Double-click for the default.": "拖动可调整宽度，双击可恢复默认值。",
+  "Width of the chat list": "对话列表的宽度",
+  "Width of the chat": "对话内容的宽度",
+  "Width of the agent panel": "助手面板的宽度",
+  "Delete AI": "删除 AI",
+  "Delete “{name}” and its saved key?": "要删除“{name}”及其已保存的密钥吗？",
+  "Delete {name}": "删除 {name}",
+  "Add AI": "添加 AI",
+  "Edit AI": "编辑 AI",
+  "For example, Work": "例如：工作用",
+  "Shown in the model menu. Leave blank to use the model name.": "会显示在模型菜单中。留空则使用模型名称。"
 }

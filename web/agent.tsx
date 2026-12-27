@@ -5,10 +5,13 @@ import { useConfirm } from "./confirm.tsx";
 import { Markdown } from "./markdown.tsx";
 import { WalletPanel, formatUsd } from "./store.tsx";
 import { readPref, writePref } from "./shell-prefs.ts";
+import { COLUMN_WIDTH, HISTORY_WIDTH, PANEL_WIDTH, ResizeHandle, useWidth } from "./resize-handle.tsx";
 import { AgentSecretsModal, SECRET_ICON, SecretMeta, SecretRequestCard, filterSecrets } from "./agent-secrets.tsx";
 import { detectSecrets, splitAttachments, withAttachments, type SecretAttachment } from "../agent-secret-text.ts";
 import {
+  activateAgentConnection,
   answerAgentSecretRequest,
+  deleteAgentConnection,
   deleteAgentConversation,
   fetchAgent,
   fetchAgentConversation,
@@ -16,18 +19,20 @@ import {
   fetchAgentSecrets,
   fetchAgentUsage,
   resumeAgentConversation,
+  saveAgentConnection,
   saveAgentSecrets,
   saveAgentSettings,
   sendAgentMessage,
   startAgentConversation,
   stopAgentConversation,
   testAgentModel,
+  type AgentConnectionView,
   type AgentConversation,
   type AgentConversationSummary,
   type AgentMessage,
+  type AgentModelState,
   type AgentSecretSaveInput,
   type AgentSecretSummary,
-  type AgentSettingsView,
 } from "./api.ts";
 import type { AiUsageResponse, GetWalletResponse } from "../contracts/cloud-v1.ts";
 
@@ -253,7 +258,7 @@ export const AGENT_FINISHED_EVENT = "aliasmode-agent-finished";
 function useAgentController(visible: boolean) {
   const { t } = useTranslation();
   const confirm = useConfirm();
-  const [settings, setSettings] = useState<AgentSettingsView | null>(null);
+  const [models, setModels] = useState<AgentModelState | null>(null);
   const [conversations, setConversations] = useState<AgentConversationSummary[]>([]);
   const [secrets, setSecrets] = useState<AgentSecretSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -272,7 +277,7 @@ function useAgentController(visible: boolean) {
   const loadUsage = useCallback(() => fetchAgentUsage().then(setUsage, () => setUsage(null)), []);
   const loadSecrets = useCallback(() => fetchAgentSecrets().then(setSecrets, () => setSecrets([])), []);
   const loadList = useCallback(() => fetchAgent().then((result) => {
-    setSettings(result.settings);
+    setModels(result.models);
     setConversations(result.conversations);
   }), []);
   const refresh = useCallback(() => {
@@ -337,7 +342,7 @@ function useAgentController(visible: boolean) {
     focus();
   };
   return {
-    settings, setSettings, conversations, secrets, loadSecrets, selectedId, conversation, usage, loadUsage,
+    models, setModels, conversations, secrets, loadSecrets, selectedId, conversation, usage, loadUsage,
     composer, setComposer, attached, attach, busy, error,
     detach: (id: string) => setAttached((list) => list.filter((item) => item.id !== id)),
     /** Saves pasted logins and proxies and attaches them to the message. */
@@ -408,6 +413,9 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
   const [chatsHidden, setChatsHidden] = useState(() => readPref(CHATS_HIDDEN_KEY) === "1");
   const [chatQuery, setChatQuery] = useState("");
   const [headSlot, setHeadSlot] = useState<HTMLElement | null>(null);
+  const historyWidth = useWidth(HISTORY_WIDTH);
+  const columnWidth = useWidth(COLUMN_WIDTH);
+  const panelWidth = useWidth(PANEL_WIDTH);
   // The page header shows the open chat's title next to "Agent".
   useLayoutEffect(() => { setHeadSlot(active ? document.getElementById("agent-head-slot") : null); }, [active]);
   const toggleChats = () => setChatsHidden((hidden) => { writePref(CHATS_HIDDEN_KEY, hidden ? "0" : "1"); return !hidden; });
@@ -434,7 +442,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
     onAddFunds={openWallet} onUseCloud={onUseCloud} onOpenSecrets={openSecrets} />;
 
   return <>
-    {active && <div className={`workspace agent-page${chatsHidden ? " chats-hidden" : ""}`}>
+    {active && <div className={`workspace agent-page${chatsHidden ? " chats-hidden" : ""}`} style={{ ...historyWidth.style, ...columnWidth.style }}>
       <aside className="agent-history" aria-label={t("Chats")}>
         <div className="agent-history-inner">
           <div className="agent-history-head">
@@ -452,6 +460,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
           <ChatList agent={agent} query={chatQuery} />
         </div>
       </aside>
+      {!chatsHidden && <ResizeHandle size={historyWidth} host=".agent-page" part=".agent-history" factor={1} label={t("Width of the chat list")} />}
       <section className="agent-main">
         {chatsHidden && <div className="agent-rail">
           <button type="button" className="agent-iconbtn agent-history-toggle" title={t("Show chats")} aria-label={t("Show chats")}
@@ -460,6 +469,7 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
             onClick={() => agent.newChat()}><Glyph name="compose" /></button>
         </div>}
         {chat(false)}
+        <ResizeHandle size={columnWidth} host=".agent-page" part=".agent-column" factor={2} className="agent-column-handle" label={t("Width of the chat")} />
       </section>
     </div>}
     {active && headSlot && chatTitle && createPortal(<>
@@ -473,10 +483,11 @@ export function AgentHost({ active, cloudMode, owner, wallet, draft, onReloadWal
       {agent.anyRunning && <span className="agent-launcher-dot" aria-hidden="true" />}
     </button>}
 
-    {!active && panelOpen && <aside className="agent-panel" role="dialog" aria-label={t("Agent")}
+    {!active && panelOpen && <aside className="agent-panel" role="dialog" aria-label={t("Agent")} style={panelWidth.style}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !document.querySelector(".agent-panel .agent-pop")) { event.preventDefault(); closePanel(); }
       }}>
+      <ResizeHandle size={panelWidth} host=".agent-panel" part=".agent-panel" factor={-1} className="agent-panel-handle" label={t("Width of the agent panel")} />
       <header className="agent-panel-head">
         <ChatSwitcher agent={agent} />
         <button type="button" className="agent-iconbtn" title={t("New chat")} aria-label={t("New chat")} onClick={() => agent.newChat()}><Glyph name="compose" /></button>
@@ -608,7 +619,7 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   onOpenSecrets: () => void;
 }) {
   const { t, language } = useTranslation();
-  const [modelOpen, setModelOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState<ModelMenuView | null>(null);
   const [away, setAway] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -616,7 +627,8 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [pasted, setPasted] = useState<{ text: string; at: number; end: number; items: AgentSecretSaveInput[] } | null>(null);
-  const { settings, conversation, usage, busy, running } = agent;
+  const { models, conversation, usage, busy, running } = agent;
+  const settings = models?.settings;
   const empty = !conversation && !agent.selectedId;
 
   const toBottom = (smooth = false) => {
@@ -684,8 +696,8 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
 
   // The full page starts with the composer in the middle; a chat docks it at the bottom.
   const start = empty && !compact;
-  const model = <ModelMenu settings={settings} open={modelOpen} onToggle={setModelOpen}
-    onSaved={(next) => { agent.setSettings(next); void agent.loadUsage(); }} />;
+  const model = <ModelMenu models={models} view={modelOpen} onView={setModelOpen}
+    onSaved={(next) => { agent.setModels(next); void agent.loadUsage(); }} />;
   const suggestions = <div className="agent-suggestions">
     {SUGGESTIONS.map((item) => <button type="button" key={item.title} onClick={() => { agent.setComposer(t(item.text)); agent.focus(); }}>
       <span className="agent-suggestion-icon"><Glyph name={item.icon} /></span>
@@ -706,7 +718,7 @@ function AgentChat({ agent, compact, cloudMode, canTopUp, onAddFunds, onUseCloud
       <p>{t("Sign in to AliasMode Cloud to get free monthly AI credits for the agent, or use your own AI API.")}</p>
       <div className="agent-notice-actions">
         <button type="button" className="btn primary sm" onClick={onUseCloud}>{t("Sign in to AliasMode Cloud")}</button>
-        <button type="button" className="btn sm" onClick={() => setModelOpen(true)}>{t("Use my own AI API")}</button>
+        <button type="button" className="btn sm" onClick={() => setModelOpen(models?.connections.length ? "list" : { edit: null })}>{t("Use my own AI API")}</button>
       </div>
     </div>
   </div>;
@@ -872,14 +884,18 @@ function ToolStep({ step, label, icon, pending }: { step: AgentStep; label: stri
   </li>;
 }
 
-function ModelMenu({ settings, open, onToggle, onSaved }: {
-  settings: AgentSettingsView | null;
-  open: boolean;
-  onToggle: (open: boolean) => void;
-  onSaved: (settings: AgentSettingsView) => void;
+/** The model menu shows the saved AIs, or the form for one of them; `edit` null is a new one. */
+type ModelMenuView = "list" | { edit: AgentConnectionView | null };
+
+function ModelMenu({ models, view, onView, onSaved }: {
+  models: AgentModelState | null;
+  view: ModelMenuView | null;
+  onView: (view: ModelMenuView | null) => void;
+  onSaved: (models: AgentModelState) => void;
 }) {
   const { t } = useTranslation();
-  const ref = useDismiss<HTMLDivElement>(open, () => onToggle(false));
+  const open = view !== null;
+  const ref = useDismiss<HTMLDivElement>(open, () => onView(null));
   // The menu hangs on the composer and opens to the side with more room; it scrolls when the room is short.
   const [place, setPlace] = useState({ up: true, room: 560 });
   useLayoutEffect(() => {
@@ -889,15 +905,67 @@ function ModelMenu({ settings, open, onToggle, onSaved }: {
     const up = box.top > below;
     setPlace({ up, room: Math.max(200, (up ? box.top : below) - 24) });
   }, [open]);
-  const label = settings?.source === "own" ? settings.model || t("Your own AI API") : "AliasMode AI";
+  const active = models?.settings.source === "own" ? models.connections.find((item) => item.id === models.activeConnectionId) : undefined;
+  const label = active?.name ?? (models?.settings.source === "own" ? t("Your own AI API") : "AliasMode AI");
   return <div className="agent-model" ref={ref}>
-    <button type="button" className="agent-model-chip" aria-haspopup="dialog" aria-expanded={open} title={t("Model")} disabled={!settings}
-      onClick={() => onToggle(!open)}>
+    <button type="button" className="agent-model-chip" aria-haspopup="dialog" aria-expanded={open} title={active ? `${active.name} · ${active.model}` : t("Model")} disabled={!models}
+      onClick={() => onView(open ? null : "list")}>
       <Glyph name="sparkle" className="sm" /><span>{label}</span><Glyph name="chevronDown" className="sm" />
     </button>
-    {open && settings && <div className={`popover agent-pop agent-model-pop${place.up ? " up" : ""}`} style={{ maxHeight: place.room }} role="dialog" aria-label={t("Model")}>
-      <AgentSettingsPanel settings={settings} onSaved={(next) => { onSaved(next); onToggle(false); }} onClose={() => onToggle(false)} />
+    {view && models && <div className={`popover agent-pop agent-model-pop${place.up ? " up" : ""}`} style={{ maxHeight: place.room }} role="dialog" aria-label={t("Model")}>
+      {view === "list"
+        ? <ModelList models={models} active={active} onEdit={(edit) => onView({ edit })} onSaved={onSaved} onClose={() => onView(null)} />
+        : <ConnectionForm key={view.edit?.id ?? "new"} connection={view.edit} onSaved={(next) => { onSaved(next); onView(null); }}
+          onClose={() => onView(models.connections.length ? "list" : null)} />}
     </div>}
+  </div>;
+}
+
+/** One click switches the AI. */
+function ModelList({ models, active, onEdit, onSaved, onClose }: {
+  models: AgentModelState;
+  active: AgentConnectionView | undefined;
+  onEdit: (connection: AgentConnectionView | null) => void;
+  onSaved: (models: AgentModelState) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const confirm = useConfirm();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (work: () => Promise<AgentModelState>, close: boolean) => {
+    setBusy(true); setError(null);
+    try { onSaved(await work()); if (close) onClose(); } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally { setBusy(false); }
+  };
+  const remove = async (item: AgentConnectionView) => {
+    if (!await confirm({ title: t("Delete AI"), message: t("Delete “{name}” and its saved key?", { name: item.name }), confirmLabel: t("Delete"), danger: true })) return;
+    void run(() => deleteAgentConnection(item.id), false);
+  };
+  const cloud = models.settings.source === "aliasmode";
+  const choice = (on: boolean, title: string, hint: string, pick: () => void) =>
+    <button type="button" className={`agent-source${on ? " on" : ""}`} aria-pressed={on} disabled={busy} onClick={pick}>
+      <span><strong>{title}</strong><small>{hint}</small></span>
+      <Glyph name="check" className="sm agent-source-check" />
+    </button>;
+  return <div className="agent-settings">
+    <div className="agent-sources">
+      {choice(cloud, t("AliasMode AI (recommended)"), t("Uses your free monthly credits, then your workspace balance."), () =>
+        void run(async () => ({ ...models, settings: await saveAgentSettings({ source: "aliasmode" }) }), true))}
+    </div>
+    {models.connections.length > 0 && <div className="agent-sources" role="group" aria-label={t("Your own AI API")}>
+      <h4 className="agent-models-head">{t("Your own AI API")}</h4>
+      {models.connections.map((item) => <div key={item.id} className="agent-connection">
+        {choice(item === active, item.name, item.name === item.model ? hostOf(item.baseUrl) : `${item.model} · ${hostOf(item.baseUrl)}`, () => void run(() => activateAgentConnection(item.id), true))}
+        <button type="button" className="agent-iconbtn" title={t("Edit")} aria-label={t("Edit {name}", { name: item.name })} disabled={busy} onClick={() => onEdit(item)}><Glyph name="compose" className="sm" /></button>
+        <button type="button" className="agent-iconbtn" title={t("Delete")} aria-label={t("Delete {name}", { name: item.name })} disabled={busy} onClick={() => void remove(item)}><Glyph name="trash" className="sm" /></button>
+      </div>)}
+    </div>}
+    <button type="button" className="agent-source agent-add-ai" disabled={busy} onClick={() => onEdit(null)}>
+      <span><strong><Glyph name="plus" className="sm" />{t("Add AI")}</strong><small>{t("Use your key from OpenAI, Claude, Gemini and others, or a model on your computer.")}</small></span>
+    </button>
+    {error && <div className="agent-error" role="alert">{error}</div>}
   </div>;
 }
 
@@ -912,66 +980,59 @@ const PROVIDERS: { id: string; name: string; baseUrl: string; keyUrl?: string }[
   { id: "lmstudio", name: "LM Studio", baseUrl: "http://localhost:1234/v1" },
 ];
 
-function AgentSettingsPanel({ settings, onSaved, onClose }: {
-  settings: AgentSettingsView;
-  onSaved: (settings: AgentSettingsView) => void;
+function ConnectionForm({ connection, onSaved, onClose }: {
+  /** Null adds a new one. */
+  connection: AgentConnectionView | null;
+  onSaved: (models: AgentModelState) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [source, setSource] = useState(settings.source);
-  const [providerId, setProviderId] = useState(() => !settings.baseUrl ? "openai" : PROVIDERS.find((item) => item.baseUrl === settings.baseUrl)?.id ?? "custom");
+  const [providerId, setProviderId] = useState(() => !connection ? "openai" : PROVIDERS.find((item) => item.baseUrl === connection.baseUrl)?.id ?? "custom");
   const provider = PROVIDERS.find((item) => item.id === providerId);
-  const [customUrl, setCustomUrl] = useState(provider ? "" : settings.baseUrl);
-  const [model, setModel] = useState(settings.model);
+  const [customUrl, setCustomUrl] = useState(provider ? "" : connection?.baseUrl ?? "");
+  const [name, setName] = useState(connection && connection.name !== connection.model ? connection.name : "");
+  const [model, setModel] = useState(connection?.model ?? "");
   const [apiKey, setApiKey] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The test failed; the user may still save, for example while a local server is off. */
   const [canForce, setCanForce] = useState(false);
+  const id = connection?.id ?? null;
   const baseUrl = provider?.baseUrl ?? customUrl.trim();
-  const savedHere = settings.hasKey && baseUrl === settings.baseUrl;
+  const savedHere = !!connection?.hasKey && baseUrl === connection.baseUrl;
   const key = apiKey.trim() || undefined;
   const needsKey = !!provider?.keyUrl && !savedHere && !key;
 
   // The model list comes from the service itself as soon as it can be read.
   useEffect(() => {
     setModels([]); setCanForce(false); setError(null);
-    if (source !== "own" || needsKey || !/^https?:\/\/./.test(baseUrl)) return;
+    if (needsKey || !/^https?:\/\/./.test(baseUrl)) return;
     let stale = false;
     const timer = window.setTimeout(() => {
-      void fetchAgentModels({ baseUrl, apiKey: key }).then((list) => { if (!stale) setModels(list); }, (failure) => { if (!stale && provider) setError(failure instanceof Error ? failure.message : String(failure)); });
+      void fetchAgentModels({ id, baseUrl, apiKey: key }).then((list) => { if (!stale) setModels(list); }, (failure) => { if (!stale && provider) setError(failure instanceof Error ? failure.message : String(failure)); });
     }, 500);
     return () => { stale = true; window.clearTimeout(timer); };
-  }, [source, baseUrl, key, needsKey]);
+  }, [id, baseUrl, key, needsKey]);
 
   const save = async (options: { key?: string; test: boolean }) => {
     setBusy(true); setError(null); setCanForce(false);
-    const own = { baseUrl, model: model.trim(), apiKey: options.key };
+    const own = { id, baseUrl, model: model.trim(), apiKey: options.key };
     try {
-      if (source === "own" && options.test) {
+      if (options.test) {
         try { await testAgentModel(own); } catch (failure) { setCanForce(true); throw failure; }
       }
-      onSaved(await saveAgentSettings(source === "own" ? { source, ...own } : { source }));
+      onSaved(await saveAgentConnection({ ...own, name: name.trim() }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
   };
-  const option = (value: "aliasmode" | "own", title: string, hint: string) =>
-    <label className={`agent-source${source === value ? " on" : ""}`}>
-      <input type="radio" name="agent-source" checked={source === value} onChange={() => setSource(value)} />
-      <span><strong>{title}</strong><small>{hint}</small></span>
-      <Glyph name="check" className="sm agent-source-check" />
-    </label>;
   return <form className="agent-settings" onSubmit={(event) => { event.preventDefault(); void save({ key, test: true }); }}>
-    <div role="radiogroup" aria-label={t("Model")} className="agent-sources">
-      {option("aliasmode", t("AliasMode AI (recommended)"), t("Uses your free monthly credits, then your workspace balance."))}
-      {option("own", t("Your own AI API"), t("Use your key from OpenAI, Claude, Gemini and others, or a model on your computer."))}
-    </div>
-    {source === "own" && <div className="agent-own">
+    <h4 className="agent-models-head">{connection ? t("Edit AI") : t("Add AI")}</h4>
+    <div className="agent-own">
       <div className="agent-providers" role="group" aria-label={t("Service")}>
         {[...PROVIDERS, { id: "custom", name: t("Other") }].map((item) => <button key={item.id} type="button" aria-pressed={providerId === item.id}
-          onClick={() => { if (item.id !== providerId) { setProviderId(item.id); setApiKey(""); setModel("baseUrl" in item && item.baseUrl === settings.baseUrl ? settings.model : ""); } }}>{item.name}</button>)}
+          onClick={() => { if (item.id !== providerId) { setProviderId(item.id); setApiKey(""); setModel("baseUrl" in item && item.baseUrl === connection?.baseUrl ? connection.model : ""); } }}>{item.name}</button>)}
       </div>
       {!provider && <label className="fld"><span>{t("Server URL")}</span><input className="input" value={customUrl} spellCheck={false} placeholder="https://api.example.com/v1" onChange={(event) => setCustomUrl(event.target.value)} />
         <small>{t("Any OpenAI-compatible API.")}</small></label>}
@@ -981,15 +1042,17 @@ function AgentSettingsPanel({ settings, onSaved, onClose }: {
       <label className="fld"><span>{t("Model")}</span><input className="input" value={model} list="agent-models" spellCheck={false} autoComplete="off"
         placeholder={models.length ? t("Choose from {count} models", { count: models.length }) : t("Model name")} onChange={(event) => { setModel(event.target.value); setCanForce(false); }} />
         <datalist id="agent-models">{models.map((name) => <option key={name} value={name} />)}</datalist></label>
+      <label className="fld"><span>{t("Name")}</span><input className="input" value={name} maxLength={60} autoComplete="off" placeholder={model.trim() || t("For example, Work")} onChange={(event) => setName(event.target.value)} />
+        <small>{t("Shown in the model menu. Leave blank to use the model name.")}</small></label>
       {savedHere && <button type="button" className="agent-link agent-remove-key" disabled={busy || !model.trim()} onClick={() => void save({ key: "", test: false })}>{t("Remove saved key")}</button>}
-    </div>}
+    </div>
     <p className="agent-settings-hint">{t("Page content the agent reads is sent to the model you choose.")}</p>
     <div className="agent-settings-foot">
     {error && <div className="agent-error" role="alert">{error}</div>}
     <div className="agent-settings-actions">
       {canForce && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void save({ key, test: false })}>{t("Save anyway")}</button>}
       <button type="button" className="btn ghost sm" onClick={onClose}>{t("Cancel")}</button>
-      <button type="submit" className="btn primary sm" disabled={busy || (source === "own" && (!baseUrl || !model.trim() || needsKey))}>{busy ? source === "own" ? t("Testing…") : t("Saving…") : t("Save")}</button>
+      <button type="submit" className="btn primary sm" disabled={busy || !baseUrl || !model.trim() || needsKey}>{busy ? t("Testing…") : t("Save")}</button>
     </div>
     </div>
   </form>;
