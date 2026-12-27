@@ -16,6 +16,7 @@ import { ProxiesPage, ProxyMoved, changeProxyIp, newExitText, proxyProblemCount,
 import type { ProxyHealth, SavedProxyView } from "../proxy-tools-types.ts";
 import { readPref, writePref } from "./shell-prefs.ts";
 import { ServicesPage } from "./services.tsx";
+import { BulkEditDialog, bulkEditFields, parseTags, type BulkEdit } from "./bulk-edit.tsx";
 import { CartIcon, ProxyProviderOffer, ProxyStoreContext, proxyOfferUrl, type ProxySrc } from "./proxy-offer.tsx";
 import { ReplacementBuy, StorePage, useCloudStore } from "./store.tsx";
 import { trackStoreEvent, useStoreEvents } from "./store-events.ts";
@@ -1717,6 +1718,7 @@ function App() {
   // collection has progressed ({completed: total} = file being built).
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [moveTarget, setMoveTarget] = useState("");
+  const [bulkEditing, setBulkEditing] = useState<UiProfile[] | null>(null);
   const [newMode, setNewMode] = useState(false);
   const [newGroup, setNewGroup] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -1896,7 +1898,7 @@ function App() {
   const [savedProxyCount, setSavedProxyCount] = useState(0);
   const [proxyMarks, setProxyMarks] = useState<Pick<ProxyHealth, "marks" | "marked">>({ marks: {}, marked: {} });
   const [proxyRefresh, setProxyRefresh] = useState(0);
-  const [proxyAsk, setProxyAsk] = useState<{ filter: ProxyFilter; key: number }>({ filter: "all", key: 0 });
+  const [proxyAsk, setProxyAsk] = useState<{ filter: ProxyFilter; key: number; assign?: boolean }>({ filter: "all", key: 0 });
   const proxyToolsReady = !!appMode && !appMode.legacyRemote && workspaceReady && !restartRequired && loaded;
   const proxyAccount = `${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`;
   const loadProxyHealth = useCallback(async () => {
@@ -4292,6 +4294,33 @@ function App() {
     if (applied) flash(t("Preset applied to {count} profiles. Open browsers use it after they restart.", { count: applied }));
     if (issues.length) setActionErr(issues.join("; "));
   };
+  /** The selected profiles in list order, then the ones the current filter hides. */
+  const selectedInOrder = () => [...new Set([...filtered, ...profiles])].filter((p) => selected.has(p.id));
+  const saveBulkEdit = async (targets: UiProfile[], edit: BulkEdit) => {
+    setBulkEditing(null);
+    setActionErr(null);
+    const actions = targets.map((p) => [p.id, beginRow(p.id, "working")] as const);
+    const issues: string[] = [];
+    const saved = new Set<string>();
+    let restart = false;
+    await runPool(targets.map((profile, index) => ({ profile, index })), 4, async ({ profile, index }) => {
+      try {
+        // Cloud: the tags, notes and version come from the profile as it is now, not from the list.
+        const view = isCloudMode ? await fetchProfileEdit(profile.id) : null;
+        const set = bulkEditFields(edit, view ? { ...profile, tags: parseTags(view.tags), notes: view.notes } : profile, index);
+        const r = Object.keys(set).length ? await updateProfile(profile.id, set, view && !view.liveEdit ? view.expectedVersion : undefined) : { ok: true };
+        if (r.ok) { saved.add(profile.id); restart ||= !!r.restartRequired; }
+        else issues.push(`${profile.name || profile.id}: ${r.error || "save failed"}`);
+      } catch (error) {
+        issues.push(`${profile.name || profile.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+    await load();
+    actions.forEach(([id, action]) => endRow(id, action));
+    if (saved.size) flash(restart ? t("{count} profiles saved. Open browsers use the new settings after they restart.", { count: saved.size }) : t("{count} profiles saved.", { count: saved.size }));
+    // The profiles that failed stay selected, so the edit can be tried again on them.
+    if (issues.length) { setActionErr(issues.join("; ")); setSelected((ids) => new Set([...ids].filter((id) => !saved.has(id)))); }
+  };
   const convertSelectedMobile = async () => {
     const ids = [...selected].filter((id) => profiles.find((p) => p.id === id)?.mobilePersona);
     if (!ids.length) return;
@@ -5115,7 +5144,7 @@ function App() {
       {!appMode?.legacyRemote && <>
         <ProxiesPage profilesWithoutProxy={profilesWithoutProxy} key={`proxies:${appMode?.mode}:${cloudAuth?.user?.id ?? ""}:${cloudAuth?.workspace?.id ?? ""}`}
           active={view === "proxies"} marks={proxyMarks.marks} groups={[...(isCloudMode ? [] : [""]), ...groups.slice(1)]} folders={folders} onChanged={load}
-          onChecked={() => void loadProxyHealth()} refreshKey={proxyRefresh} request={proxyAsk}
+          onChecked={() => void loadProxyHealth()} refreshKey={proxyRefresh} request={proxyAsk} selectedProfileIds={profiles.filter((profile) => selected.has(profile.id)).map((profile) => profile.id)}
           replacementOffer={storeSnapshot && !storeSells ? (quantity) => <ProxyProviderOffer placement="proxies-check-failed" replacement quantity={quantity} />
             : storeSnapshot?.catalog && cloudAuth?.workspace?.role === "owner" ? (quantity, onProxies, onLeave) => <ReplacementBuy catalog={storeSnapshot.catalog!}
             balanceCents={storeSnapshot.wallet.balanceCents} quantity={quantity} pending={storeSnapshot.proxies.pendingPurchases.reduce((total, purchase) => total + purchase.quantity, 0)}
@@ -5163,6 +5192,11 @@ function App() {
         )}
         {syncOpen && <SyncDialog profiles={selectedOpen} onClose={() => setSyncOpen(false)} onStarted={setSync} />}
 
+        {bulkEditing && <BulkEditDialog profiles={bulkEditing} fingerprint={!appMode?.legacyRemote} onClose={() => setBulkEditing(null)}
+          platformPicker={(value, onChange) => <PlatformPicker value={value} onChange={onChange} />}
+          onSave={(edit) => void saveBulkEdit(bulkEditing, edit)}
+          onProxies={appMode?.legacyRemote ? undefined : () => { setBulkEditing(null); setProxyAsk((current) => ({ filter: "saved", key: current.key + 1, assign: true })); setView("proxies"); }} />}
+
         {/* Bulk actions only exist once there is a selection to act on — an
             always-present strip of disabled buttons read as clutter. */}
         {selected.size > 0 && (
@@ -5183,6 +5217,11 @@ function App() {
           {selectedOpen.length > 1 && (
           <button type="button" className="btn tip" data-tip={t("Do something in one profile, and the others repeat it")} onClick={() => setSyncOpen(true)}>
             <Icon name="sync" className="sm" />{t("Synchronize")}
+          </button>
+          )}
+          {(!isCloudMode || selectedEditable) && (
+          <button type="button" className="btn tip" data-tip={t("Change settings on all selected profiles")} onClick={() => setBulkEditing(selectedInOrder())}>
+            <Icon name="edit" className="sm" />{t("Bulk edit")}
           </button>
           )}
           {(!isCloudMode || selectedEditable) && (

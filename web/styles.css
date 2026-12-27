@@ -2074,3 +2074,12 @@ button.access-twist:hover:not(:disabled) { color: var(--ink); background: var(--
 .script-profile > span:nth-child(2) { font-weight: 550; }
 .script-profile small { grid-column: 1 / -1; color: var(--danger-ink); }.script-profile small.warning { color: var(--warn-ink); }
 @media (max-width: 700px) { .scripts-layout { grid-template-columns: 1fr; }.scripts-library-search { align-items: stretch; flex-direction: column; }.schedule-list .script-row { grid-template-columns: minmax(0, 1fr); }.schedule-list .script-actions { grid-column: 1; grid-row: auto; margin-top: 6px; } }
+
+/* Bulk edit: a ticked setting opens its control below it. */
+.modal.bulk-edit { max-width: 560px; }
+.bulk-rows { display: flex; flex-direction: column; }
+.bulk-row { border-top: 1px solid var(--line-soft); padding: 4px 0; }
+.bulk-row:first-child { border-top: 0; }
+.bulk-row.on > .extchk { font-weight: 600; }
+.bulk-control { padding: 4px 6px 10px 30px; }
+.bulk-proxies { align-self: flex-start; }

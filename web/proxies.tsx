@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "./i18n.tsx";
 import { folderScope, folderTree, type FolderInfo } from "../folders.ts";
 import { ProxyProviderOffer } from "./proxy-offer.tsx";
+import { ProxySources, assignTargets, firstAssignChoice } from "./proxy-sources.tsx";
 import { readPref, writePref } from "./shell-prefs.ts";
 import type {
   ProxyCheckView,
@@ -240,10 +241,10 @@ export function proxyAddress(proxy: string): { type: string; address: string } {
 /** How the pasted proxies go to profiles. "each": one new proxy for each chosen proxy, kept on every profile that shares it. */
 export type ProxyReplaceMethod = "each" | "spread" | "profileId" | "oldProxy";
 
-/** `saved`: the list methods take the saved proxies that no profile uses, in place of pasted text. */
-export function proxyReplaceInput(method: ProxyReplaceMethod, profileIds: string[], input: string, perProxy: number, saved = false): ProxyPreviewInput {
+/** `saved`: the list methods take the saved proxies that no profile uses, or these ones by key, in place of pasted text. */
+export function proxyReplaceInput(method: ProxyReplaceMethod, profileIds: string[], input: string, perProxy: number, saved: boolean | string[] = false): ProxyPreviewInput {
   const scope = proxyScope(true, [], profileIds);
-  const source = saved ? { input: "", pool: true } : { input };
+  const source = saved ? { input: "", pool: saved } : { input };
   if (method === "each") return { scope, mode: "list", ...source, keepSharing: true };
   if (method === "spread") return { scope, mode: "list", ...source, profilesPerProxy: perProxy };
   return { scope, mode: method, input };
@@ -386,7 +387,7 @@ function ProxyProfiles({ profiles }: { profiles: ProxyCheckView["profiles"] }) {
   </details>;
 }
 
-export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, active, profilesWithoutProxy = 0, store, replacementOffer, onChecked, refreshKey = 0, request }: {
+export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, active, profilesWithoutProxy = 0, store, replacementOffer, onChecked, refreshKey = 0, request, selectedProfileIds = [] }: {
   groups: string[];
   /** What to show on each proxy, by proxy ID. */
   marks?: ProxyHealth["marks"];
@@ -404,7 +405,9 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
   /** Changes when a background check is done, so an open list shows the new results. */
   refreshKey?: number;
   /** Another page asks for one filter, for example the proxies with a problem. */
-  request?: { filter: ProxyFilter; key: number };
+  request?: { filter: ProxyFilter; key: number; assign?: boolean };
+  /** The profiles selected in the profile list: the first choice for saved proxies. */
+  selectedProfileIds?: readonly string[];
 }) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<ProxyCheckView[]>([]);
@@ -421,7 +424,9 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; problems?: boolean } | null>(null);
   /** The open Replace dialog: the profiles it covers and how many proxies they use now. */
-  const [target, setTarget] = useState<{ ids: string[]; proxies: number } | null>(null);
+  const [target, setTarget] = useState<{ ids: string[]; proxies: number; assign?: { pool: string[]; choice: string } } | null>(null);
+  /** The profile list asked to hand out saved proxies; it waits for the proxy list. */
+  const [assignAsked, setAssignAsked] = useState(false);
   const [method, setMethod] = useState<ProxyReplaceMethod>("each");
   const [input, setInput] = useState("");
   const [perProxy, setPerProxy] = useState(1);
@@ -452,10 +457,11 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
   const replacements = proxyResultPage((preview?.rows ?? []).filter((row) => !replacementFailures || ["failed", "skipped", "missing"].includes(row.status)), replacementPage);
   const ready = preview?.rows.filter((row) => row.status === "ready").length ?? 0;
   const pasted = input.split(/\r?\n/).filter((line) => line.trim()).length;
+  const assign = target?.assign;
   const needed = target ? method === "each" ? target.proxies : Math.ceil(target.ids.length / perProxy) : 0;
   const listMethod = method === "each" || method === "spread";
   /** Saved proxies a replacement can take: a dead one is never handed out. */
-  const spare = rows.filter((row) => row.pool && row.status !== "failed").length;
+  const spare = rows.filter((row) => row.pool && row.status !== "failed" && (!assign || assign.pool.includes(row.key))).length;
   const fromSaved = listMethod && source === "saved" && spare > 0;
   const chosenSaved = chosen.filter((row) => row.pool);
   const chosenUsed = chosen.filter((row) => !row.pool);
@@ -543,6 +549,7 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
   useEffect(() => {
     if (!request?.key) return;
     setQuery(""); setFolder(null); setFilter(request.filter); setPage(0);
+    if (request.assign) setAssignAsked(true);
   }, [request?.key]);
 
   /** Saves pasted proxies that no profile uses yet, then checks them. */
@@ -561,7 +568,7 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
         : t("{added} proxies saved.", { added: body.added.toLocaleString() });
       finish(current);
       onChecked?.();
-      if (await runList() && body.keys.length) { setQuery(""); setFolder(null); setFilter("saved"); setPage(0); await runChecks({ ids: [], pool: body.keys }); }
+      if (await runList() && body.keys.length) { setQuery(""); setFolder(null); setFilter("saved"); setPage(0); setSelected(new Set(body.keys)); await runChecks({ ids: [], pool: body.keys }); }
       setNotice({ text });
     } catch (failure) { failed(current, "Save", failure); }
     finally { finish(current); }
@@ -629,6 +636,20 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
     }
   };
 
+  /** Gives these saved proxies to profiles, through the preview of Replace proxies. */
+  const openAssign = (pool: string[]) => {
+    if (busy || !pool.length) return;
+    const choice = firstAssignChoice(rows, selectedProfileIds, folders);
+    invalidatePreview(); setInput(""); setMethod("spread"); setPerProxy(1); setSource("saved");
+    setTarget({ ids: assignTargets(rows, selectedProfileIds, folders, choice), proxies: pool.length, assign: { pool, choice } });
+  };
+  useEffect(() => {
+    if (!assignAsked || !listed || busy) return;
+    setAssignAsked(false);
+    const pool = rows.filter((row) => row.pool && row.status !== "failed").map((row) => row.key);
+    if (pool.length) openAssign(pool); else setAdding(true);
+  }, [assignAsked, listed, busy]);
+
   const chooseFilter = (next: ProxyFilter) => { setFilter(next); setPage(0); setNotice(null); };
   const toggleRow = (id: string, on: boolean) => setSelected((ids) => { const next = new Set(ids); if (on) next.add(id); else next.delete(id); return next; });
   const toggleShown = (on: boolean) => setSelected((ids) => {
@@ -666,7 +687,7 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
     try {
       const next = retry && preview
         ? await previewResponse(await proxyRequest("retry-preview", { previewId: preview.previewId, ids: retries }, current.signal), t)
-        : await requestProxyPreview(proxyReplaceInput(method, target.ids, input, perProxy, fromSaved), t, current.signal);
+        : await requestProxyPreview(proxyReplaceInput(method, target.ids, input, perProxy, assign?.pool ?? fromSaved), t, current.signal);
       if (controller.current !== current || current.signal.aborted) return;
       setPreview(next); setApplied(false); setReplacementPage(0); setReplacementFailures(false);
     } catch (failure) { failed(current, "Preview", failure); }
@@ -726,7 +747,9 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
     </div>}
   </>;
 
-  const tools = <section className="tools-panel proxy-list" aria-label={t("Proxy list")}>
+  const tools = <>
+  <ProxySources disabled={!!busy} onProxies={(text) => { setError(null); setNotice(null); setAddInput(text); setAdding(true); }} />
+  <section className="tools-panel proxy-list" aria-label={t("Proxy list")}>
     <div className="proxy-list-bar">
       <div className="proxy-filters" role="group" aria-label={t("Filter proxies")}>
         {PROXY_FILTERS.map((value) => <button key={value} type="button" aria-pressed={filter === value}
@@ -757,6 +780,8 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
       <span className="spacer" />
       <button type="button" className="btn sm" disabled={!!busy} onClick={() => void runChecks(proxyCheckTarget(chosen))}><Ico name="check" />{t("Check")}</button>
       {chosenUsed.length > 0 && <button type="button" className="btn primary sm" disabled={!!busy} onClick={() => openReplace(chosen)}><Ico name="replace" />{t("Replace…")}</button>}
+      {chosenSaved.length > 0 && <button type="button" className="btn primary sm" disabled={!!busy} onClick={() => openAssign(chosenSaved.map((row) => row.key))}>
+        <Ico name="replace" />{t("Assign to profiles…")}</button>}
       {chosenSaved.length > 0 && <button type="button" className="btn sm proxy-delete" disabled={!!busy} onClick={() => void removeSaved(chosenSaved.map((row) => row.key))}>
         <Ico name="trash" />{t("Delete {count} saved", { count: chosenSaved.length.toLocaleString() })}</button>}
       <button type="button" className="btn ghost sm" onClick={() => setSelected(new Set())}>{t("Clear selection")}</button>
@@ -825,7 +850,8 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
           {AUTO_CHECK_CHOICES.map((hours) => <option key={hours} value={hours}>{hours === 0 ? t("Off") : hours === 1 ? t("Every hour") : t("Every {hours} hours", { hours })}</option>)}
         </select></label>
     </div>
-  </section>;
+  </section>
+  </>;
 
   const closeAdd = () => { if (busy) return; setAdding(false); setError(null); };
   const addDialog = adding && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeAdd(); }}
@@ -865,11 +891,20 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
   const dialog = target && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) closeReplace(); }}
     onKeyDown={(event) => { if (event.key === "Escape" && !busy) closeReplace(); }}>
     <div className="modal proxy-replace" role="dialog" aria-modal="true" aria-labelledby="proxy-replace-title">
-      <div className="modal-head"><span id="proxy-replace-title">{t("Replace proxies")}</span>
+      <div className="modal-head"><span id="proxy-replace-title">{assign ? t("Assign proxies") : t("Replace proxies")}</span>
         <span className="proxy-replace-scope">{t("{proxies} proxies · {profiles} profiles", { proxies: target.proxies.toLocaleString(), profiles: target.ids.length.toLocaleString() })}</span>
         <button type="button" className="modal-close" aria-label={t("Close")} disabled={busy === "apply"} onClick={closeReplace}><Ico name="close" /></button></div>
       <div className="modal-body">
         {!preview ? <>
+          {assign ? <>
+            <label className="fld"><span>{t("Give the proxies to")}</span>
+              <select value={assign.choice} disabled={!!busy} onChange={(event) => { const choice = event.target.value; setTarget({ ...target, ids: assignTargets(rows, selectedProfileIds, folders, choice), assign: { ...assign, choice } }); }}>
+                <option value="selected" disabled={!selectedProfileIds.length}>{t("Profiles selected in the list ({count})", { count: assignTargets(rows, selectedProfileIds, folders, "selected").length.toLocaleString() })}</option>
+                <option value="missing">{t("Profiles without a proxy ({count})", { count: assignTargets(rows, selectedProfileIds, folders, "missing").length.toLocaleString() })}</option>
+                {proxyFolderRows(folderNames, folders, "", t("Ungrouped")).map((row) => <option key={row.name} value={`folder:${row.name}`}>{"\u2003".repeat(row.depth)}{t("Folder: {name}", { name: row.label })}</option>)}
+              </select></label>
+            <p className="tools-hint">{t("A profile that already has a proxy gets the new one instead. You see every change before it is applied.")}</p>
+          </> : <>
           <label className="fld"><span>{t("How to assign")}</span><select value={method} disabled={!!busy} onChange={(event) => { setMethod(event.target.value as ProxyReplaceMethod); invalidatePreview(); }}>
             <option value="each">{t("One new proxy for each selected proxy")}</option><option value="spread">{t("Spread a list over the profiles")}</option>
             <option value="profileId">{t("Match specific profile IDs — CSV")}</option><option value="oldProxy">{t("Replace matching old proxies — CSV")}</option>
@@ -878,9 +913,10 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
             : method === "oldProxy" ? <>{t("Include a header row:")} <code>oldProxy,newProxy</code>. {t("Each old proxy is replaced wherever the selected profiles use it.")}</>
             : method === "spread" ? t("Paste one proxy per line. Profiles get them in profile-ID order. Each proxy is used for the number of profiles you set.")
             : t("Paste one proxy per line. Each line takes the place of one selected proxy. Profiles that share a proxy now share the new one.")}</p>
+          </>}
           {method === "spread" && <label className="fld proxy-per"><span>{t("Profiles per proxy")}</span><input type="number" aria-label={t("Profiles per proxy")} min={1} step={1} value={perProxy} disabled={!!busy}
             onChange={(event) => { setPerProxy(Math.max(1, Math.floor(Number(event.target.value)) || 1)); invalidatePreview(); }} /></label>}
-          {listMethod && spare > 0 && <div className="proxy-source" role="group" aria-label={t("New proxies from")}>
+          {!assign && listMethod && spare > 0 && <div className="proxy-source" role="group" aria-label={t("New proxies from")}>
             <button type="button" aria-pressed={!fromSaved} className={fromSaved ? "" : "active"} disabled={!!busy} onClick={() => { setSource("paste"); invalidatePreview(); }}>{t("Paste a list")}</button>
             <button type="button" aria-pressed={fromSaved} className={fromSaved ? "active" : ""} disabled={!!busy} onClick={() => { setSource("saved"); invalidatePreview(); }}>{t("Saved proxies")}<span className="count">{spare.toLocaleString()}</span></button>
           </div>}
@@ -926,7 +962,7 @@ export function ProxiesPage({ groups, marks = {}, folders = [], onChanged, activ
       <div className="modal-foot">
         {!preview ? <>
           <button type="button" className="btn ghost" disabled={busy === "apply"} onClick={closeReplace}>{t("Cancel")}</button>
-          <button type="button" className="btn primary" disabled={!!busy || (!fromSaved && !input.trim())} onClick={() => void makePreview()}>{busy === "preview" ? t("Preparing preview…") : t("Preview changes")}</button>
+          <button type="button" className="btn primary" disabled={!!busy || !target.ids.length || (!fromSaved && !input.trim())} onClick={() => void makePreview()}>{busy === "preview" ? t("Preparing preview…") : t("Preview changes")}</button>
         </> : applied ? <button type="button" className="btn primary" disabled={!!busy} onClick={closeReplace}>{t("Done")}</button> : <>
           <button type="button" className="btn ghost" disabled={!!busy} onClick={invalidatePreview}>{t("Back")}</button>
           <button type="button" className="btn primary" disabled={!!busy || !ready} onClick={() => void apply()}>{busy === "apply" ? t("Applying…") : t("Apply {count} changes", { count: ready.toLocaleString() })}</button>

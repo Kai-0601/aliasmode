@@ -201,6 +201,8 @@ test("Replace sends only the chosen profiles, with the method the user picked", 
   // Saved proxies take the place of the pasted text, for the list methods only.
   expect(proxyReplaceInput("each", ["p1"], "ignored", 1, true)).toEqual({ scope: { all: true, ids: ["p1"] }, mode: "list", input: "", pool: true, keepSharing: true });
   expect(proxyReplaceInput("spread", ["p1"], "ignored", 2, true)).toEqual({ scope: { all: true, ids: ["p1"] }, mode: "list", input: "", pool: true, profilesPerProxy: 2 });
+  // Chosen saved proxies go by key, in the order they were chosen.
+  expect(proxyReplaceInput("spread", ["p1"], "ignored", 1, ["pool:b", "pool:a"])).toMatchObject({ input: "", pool: ["pool:b", "pool:a"] });
   expect(proxyReplaceInput("oldProxy", ["p1"], "oldProxy,newProxy", 1, true)).toEqual({ scope: { all: true, ids: ["p1"] }, mode: "oldProxy", input: "oldProxy,newProxy" });
 });
 
