@@ -15,8 +15,8 @@ export interface ProxyPreviewInput {
   profilesPerProxy?: number;
   /** List mode: each pasted proxy takes the place of one current proxy, on every profile that shares it. */
   keepSharing?: boolean;
-  /** List mode: use the saved proxies that no profile uses, in place of a pasted list. */
-  pool?: boolean;
+  /** List mode: use the saved proxies that no profile uses, in place of a pasted list. Keys name the ones to use, in order. */
+  pool?: boolean | string[];
 }
 
 export interface ProxyReplacementView {
@@ -64,6 +64,14 @@ export interface ProxyHealth {
   marks: Record<string, ProxyMark>;
   /** The profiles on a proxy that has a mark, and that proxy's ID. */
   marked: Record<string, string>;
+}
+
+/** A place where the user buys proxies. The import link itself never leaves the local server. */
+export interface ProxySourceView {
+  id: string;
+  name: string;
+  buyUrl: string;
+  hasImportUrl: boolean;
 }
 
 export interface ProxyMark {

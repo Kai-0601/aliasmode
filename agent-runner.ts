@@ -83,6 +83,33 @@ export interface AgentSettingsView {
   hasKey: boolean;
 }
 
+/** One saved API of the user. Several can be kept; `activeId` in settings.json names the one in use. */
+interface AgentConnection extends OwnModel {
+  id: string;
+  name: string;
+}
+
+export interface AgentConnectionView {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+}
+
+export interface AgentModelState {
+  settings: AgentSettingsView;
+  connections: AgentConnectionView[];
+  /** The user's own API in use, or used last while the source is "aliasmode". */
+  activeConnectionId: string | null;
+}
+
+interface StoredAgentSettings {
+  source: "aliasmode" | "own";
+  activeId: string | null;
+  connections: AgentConnection[];
+}
+
 export interface AgentTool {
   name: string;
   description?: string;
@@ -316,18 +343,79 @@ export class AgentRunner {
     }
   }
 
+  private stored(): StoredAgentSettings {
+    let raw: any;
+    try { raw = JSON.parse(readFileSync(this.settingsPath(), "utf8")); } catch { /* no settings yet */ }
+    // Before several APIs could be saved, the file held one, with no ID. It keeps this fixed ID until the next save.
+    const list: any[] = Array.isArray(raw?.connections) ? raw.connections : raw?.baseUrl ? [{ ...raw, id: "default" }] : [];
+    const connections = list.flatMap((item): AgentConnection[] => typeof item?.id === "string" && typeof item.baseUrl === "string" ? [{
+      id: item.id,
+      name: typeof item.name === "string" && item.name ? item.name : String(item.model ?? "") || item.baseUrl,
+      baseUrl: item.baseUrl,
+      model: typeof item.model === "string" ? item.model : "",
+      ...(typeof item.apiKey === "string" && item.apiKey ? { apiKey: item.apiKey } : {}),
+    }] : []);
+    const active = connections.find((item) => item.id === raw?.activeId) ?? connections[0];
+    return { source: raw?.source === "own" ? "own" : "aliasmode", activeId: active?.id ?? null, connections };
+  }
+
+  private store(next: StoredAgentSettings): void {
+    writeJson(this.settingsPath(), next, true);
+  }
+
   settings(): AgentSettings {
-    try {
-      const raw = JSON.parse(readFileSync(this.settingsPath(), "utf8"));
-      return {
-        source: raw.source === "own" ? "own" : "aliasmode",
-        ...(typeof raw.baseUrl === "string" ? { baseUrl: raw.baseUrl } : {}),
-        ...(typeof raw.model === "string" ? { model: raw.model } : {}),
-        ...(typeof raw.apiKey === "string" && raw.apiKey ? { apiKey: raw.apiKey } : {}),
-      };
-    } catch {
-      return { source: "aliasmode" };
-    }
+    const { source, activeId, connections } = this.stored();
+    const active = connections.find((item) => item.id === activeId);
+    return {
+      source,
+      ...(active ? { baseUrl: active.baseUrl, model: active.model, ...(active.apiKey ? { apiKey: active.apiKey } : {}) } : {}),
+    };
+  }
+
+  modelState(): AgentModelState {
+    const { activeId, connections } = this.stored();
+    return {
+      settings: this.settingsView(),
+      connections: connections.map(({ apiKey, ...item }) => ({ ...item, hasKey: !!apiKey })),
+      activeConnectionId: activeId,
+    };
+  }
+
+  /** `id` null adds an API and uses it from now on; another `id` edits that one and leaves the choice alone. */
+  saveConnection(input: unknown): AgentModelState {
+    const body = (input ?? {}) as Record<string, unknown>;
+    if (body.id !== null && typeof body.id !== "string") throw new AgentError("Unknown AI connection", 404);
+    const { baseUrl, model, apiKey } = this.ownModel(body);
+    if (!model) throw new AgentError("Enter the model name");
+    const name = (typeof body.name === "string" ? body.name.trim() : "") || model;
+    if (name.length > 60) throw new AgentError("Use a name of 60 characters or fewer");
+    const stored = this.stored();
+    const connection: AgentConnection = { id: body.id ?? randomUUID(), name, baseUrl, model, ...(apiKey ? { apiKey } : {}) };
+    if (body.id === null) this.store({ source: "own", activeId: connection.id, connections: [...stored.connections, connection] });
+    else this.store({ ...stored, connections: stored.connections.map((item) => item.id === connection.id ? connection : item) });
+    return this.modelState();
+  }
+
+  /** The next message goes to this API; a run in progress keeps the model it started with. */
+  activateConnection(id: string): AgentModelState {
+    this.connection(id);
+    this.store({ ...this.stored(), source: "own", activeId: id });
+    return this.modelState();
+  }
+
+  deleteConnection(id: string): AgentModelState {
+    this.connection(id);
+    const stored = this.stored();
+    const connections = stored.connections.filter((item) => item.id !== id);
+    const activeId = stored.activeId === id ? connections[0]?.id ?? null : stored.activeId;
+    this.store({ source: activeId ? stored.source : "aliasmode", activeId, connections });
+    return this.modelState();
+  }
+
+  private connection(id: string): AgentConnection {
+    const found = this.stored().connections.find((item) => item.id === id);
+    if (!found) throw new AgentError("Unknown AI connection", 404);
+    return found;
   }
 
   settingsView(): AgentSettingsView {
@@ -345,15 +433,23 @@ export class AgentRunner {
       apiKey: typeof body.apiKey === "string" ? body.apiKey.trim() : current.apiKey,
     };
     if (body.source === "own" && !model) throw new AgentError("Enter the model name");
-    const next: AgentSettings = { source: body.source, ...(baseUrl ? { baseUrl } : {}), ...(model ? { model } : {}), ...(apiKey ? { apiKey } : {}) };
-    writeJson(this.settingsPath(), next, true);
+    const { activeId, connections } = this.stored();
+    const old = connections.find((item) => item.id === activeId);
+    if (!baseUrl) this.store({ source: body.source, activeId, connections });
+    else {
+      const next: AgentConnection = { id: old?.id ?? randomUUID(), name: old && old.name !== old.model ? old.name : model || baseUrl, baseUrl, model: model ?? "", ...(apiKey ? { apiKey } : {}) };
+      this.store({ source: body.source, activeId: next.id, connections: old ? connections.map((item) => item === old ? next : item) : [next] });
+    }
     return this.settingsView();
   }
 
-  /** Form values over the saved ones. The saved key goes only to the server it was saved for. */
+  /**
+   * Form values over the saved ones: those of `id`, of the API in use without an `id`, or none when `id` is null.
+   * The saved key goes only to the server it was saved for.
+   */
   private ownModel(input: unknown): OwnModel {
     const body = (input ?? {}) as Record<string, unknown>;
-    const current = this.settings();
+    const current: Partial<OwnModel> = body.id === null ? {} : typeof body.id === "string" ? this.connection(body.id) : this.settings();
     const baseUrl = typeof body.baseUrl === "string" ? apiBaseUrl(body.baseUrl) : current.baseUrl;
     if (!baseUrl) throw new AgentError("Enter the model server URL, for example http://localhost:11434/v1");
     const keepsKey = !!current.baseUrl && new URL(current.baseUrl).origin === new URL(baseUrl).origin;

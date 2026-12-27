@@ -474,3 +474,17 @@ test("Change IP sends the link's login as a header, only to the host of the link
     expect(failed).not.toContain("us%40er");
   } finally { await provider.stop(true); await other.stop(true); }
 });
+
+test("chosen saved proxies are handed out in the chosen order; a failed or unknown one never is", async () => {
+  const { store, request } = setup();
+  const { keys } = await (await request("pool-add", { input: "10.9.0.1:80\n10.9.0.2:80\n10.9.0.3:80" })).json() as { keys: string[] };
+  const byHost = new Map(store.listPoolProxies().map((entry) => [entry.proxy.host, `pool:${entry.id}`]));
+  expect(keys).toHaveLength(3);
+  const preview = (pool: unknown) => request("preview", { scope: { all: true }, mode: "list", input: "", pool, profilesPerProxy: 1 });
+  const chosen = await (await preview([byHost.get("10.9.0.3"), "pool:gone", byHost.get("10.9.0.1")])).json() as ProxyPreview;
+  expect(chosen.rows.map((row) => row.proxy).slice(0, 2)).toEqual(["http://10.9.0.3:80", "http://10.9.0.1:80"]);
+  expect((await preview(["pool:gone"])).status).toBe(400);
+  store.saveProxyCheck(byHost.get("10.9.0.3")!.slice(5), { status: "failed", checkedAt: 1 });
+  expect((await preview([byHost.get("10.9.0.3")])).status).toBe(400);
+  expect((await preview([5])).status).toBe(400);
+});

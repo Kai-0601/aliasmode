@@ -5,12 +5,21 @@ import type { ProfileStore } from "./store.ts";
 
 const ACTIONS = new Set(["dismiss-country", "link", "link-save", "change-ip"]);
 
-function webLink(value: string): boolean {
+export function webLink(value: string): boolean {
   try { return ["http:", "https:"].includes(new URL(value).protocol); } catch { return false; }
 }
 
 /** One character for each byte that a part of a parsed link stands for. */
 const percentBytes = (part: string) => part.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+
+/** Opens a provider link, with the login that can be part of it. */
+export function fetchLink(url: string, signal: AbortSignal): Promise<Response> {
+  // fetch does not send a login that is part of the link. It also drops this header on a redirect to another host.
+  const target = new URL(url);
+  const login = target.username || target.password ? `${percentBytes(target.username)}:${percentBytes(target.password)}` : "";
+  target.username = target.password = "";
+  return fetch(target, { signal, headers: login ? { Authorization: `Basic ${Buffer.from(login, "latin1").toString("base64")}` } : {} });
+}
 
 /** Null when the path is not one of these actions. No answer or log here quotes the link, except "link". */
 export async function handleProxyMarkRequest(req: Request, store: ProfileStore, account?: string): Promise<Response | null> {
@@ -32,13 +41,7 @@ export async function handleProxyMarkRequest(req: Request, store: ProfileStore, 
     if (!url) return reply({ ok: false, error: "This proxy has no change-IP link" }, 404);
     // Called once, from this computer and not through the proxy.
     let answer: Response;
-    try {
-      // fetch does not send a login that is part of the link. It also drops this header on a redirect to another host.
-      const target = new URL(url);
-      const login = target.username || target.password ? `${percentBytes(target.username)}:${percentBytes(target.password)}` : "";
-      target.username = target.password = "";
-      answer = await fetch(target, { signal: req.signal, headers: login ? { Authorization: `Basic ${Buffer.from(login, "latin1").toString("base64")}` } : {} });
-    }
+    try { answer = await fetchLink(url, req.signal); }
     catch { return reply({ ok: false, error: "The change-IP link could not be opened" }, 502); }
     void answer.body?.cancel().catch(() => {});
     if (!answer.ok) return reply({ ok: false, error: "The change-IP link answered with an error", linkStatus: answer.status }, 502);

@@ -130,8 +130,12 @@ export async function handleProxyToolsRequest(
     if (action === "preview") {
       const profiles = await inventory();
       used(profiles);
-      const free = body.pool === true ? usablePoolProxies(store.listPoolProxies(), store.listProxyChecks()).map((entry) => entry.proxy) : [];
-      const built = buildProxyPreview(profiles, body as ProxyPreviewInput, free);
+      const picked = Array.isArray(body.pool);
+      if (picked && body.pool.some((key: unknown) => typeof key !== "string")) throw new ProxyToolsError("Invalid saved proxy selection");
+      const usable = body.pool === true || picked ? usablePoolProxies(store.listPoolProxies(), store.listProxyChecks()) : [];
+      const byKey = new Map(usable.map((entry) => [poolKey(entry.id), entry]));
+      const free = (picked ? [...new Set<string>(body.pool)].flatMap((key) => byKey.get(key) ?? []) : usable).map((entry) => entry.proxy);
+      const built = buildProxyPreview(profiles, (picked ? { ...body, pool: true } : body) as ProxyPreviewInput, free);
       assertCurrent();
       state.preview = { id: crypto.randomUUID(), owner, scope: structuredClone(body.scope), ...built };
       return response(previewView(state.preview));

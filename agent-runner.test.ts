@@ -785,3 +785,65 @@ describe("own AI API", () => {
     expect(agent.saveSettings({ source: "own", baseUrl: "https://api.deepseek.com/v1", model: "m" }).hasKey).toBe(false);
   });
 });
+
+describe("several AI connections", () => {
+  const idle: AgentChat = async () => ({ message: { role: "assistant", content: "" } });
+  const openai = { id: null, name: "Work", baseUrl: "https://api.openai.com/v1", model: "gpt", apiKey: "key-a" };
+
+  test("the one API of an older version is kept with its key", () => {
+    const { agent, root } = runner(idle);
+    mkdirSync(join(root, "agent"), { recursive: true });
+    writeFileSync(join(root, "agent", "settings.json"), JSON.stringify({ source: "own", baseUrl: "https://api.openai.com/v1", model: "gpt", apiKey: "old-key" }));
+    const state = agent.modelState();
+    expect(state).toEqual({
+      settings: { source: "own", baseUrl: "https://api.openai.com/v1", model: "gpt", hasKey: true },
+      connections: [{ id: "default", name: "gpt", baseUrl: "https://api.openai.com/v1", model: "gpt", hasKey: true }],
+      activeConnectionId: "default",
+    });
+    agent.saveConnection({ id: null, name: "Local", baseUrl: "http://localhost:11434/v1", model: "qwen" });
+    agent.activateConnection("default");
+    expect(agent.settings().apiKey).toBe("old-key");
+  });
+
+  test("add, switch, edit and delete", () => {
+    const { agent } = runner(idle);
+    const a = agent.saveConnection(openai).activeConnectionId!;
+    const added = agent.saveConnection({ id: null, name: " ", baseUrl: "http://localhost:11434", model: "qwen" });
+    const b = added.activeConnectionId!;
+    expect(added.connections.map((item) => [item.name, item.hasKey])).toEqual([["Work", true], ["qwen", false]]);
+    expect(JSON.stringify(added)).not.toContain("key-a");
+    expect(agent.activateConnection(a).settings.model).toBe("gpt");
+    // Editing another one does not switch to it.
+    expect(agent.saveConnection({ id: b, name: "Local", baseUrl: "http://localhost:11434/v1", model: "llama" }).activeConnectionId).toBe(a);
+    // AliasMode AI keeps the saved ones.
+    agent.saveSettings({ source: "aliasmode" });
+    expect(agent.modelState()).toMatchObject({ settings: { source: "aliasmode" }, activeConnectionId: a });
+    expect(agent.modelState().connections).toHaveLength(2);
+    agent.activateConnection(a);
+    expect(agent.deleteConnection(a)).toMatchObject({ settings: { source: "own", model: "llama" }, activeConnectionId: b });
+    expect(agent.deleteConnection(b)).toEqual({ settings: { source: "aliasmode", baseUrl: "", model: "", hasKey: false }, connections: [], activeConnectionId: null });
+    expect(() => agent.activateConnection(a)).toThrow("Unknown AI connection");
+    expect(() => agent.saveConnection({ ...openai, id: "gone" })).toThrow("Unknown AI connection");
+    expect(() => agent.saveConnection({ ...openai, name: "x".repeat(61) })).toThrow("60 characters");
+  });
+
+  test("a key goes only to the server and the connection it was saved for", async () => {
+    const seen: unknown[] = [];
+    const { agent } = runner(idle, { ownModels: async (settings) => { seen.push(settings.apiKey); return []; } });
+    const a = agent.saveConnection(openai).activeConnectionId!;
+    const b = agent.saveConnection({ ...openai, name: "Private", apiKey: "key-b" }).activeConnectionId!;
+    await agent.ownModels({ id: a, baseUrl: openai.baseUrl });
+    await agent.ownModels({ id: b, baseUrl: openai.baseUrl });
+    await agent.ownModels({ id: null, baseUrl: openai.baseUrl });
+    await agent.ownModels({ id: a, baseUrl: "https://evil.example/v1" });
+    expect(seen).toEqual(["key-a", "key-b", undefined, undefined]);
+    // The key stays on an edit without one, and goes when the server changes or it is removed.
+    const has = (id: string) => agent.modelState().connections.find((item) => item.id === id)!.hasKey;
+    agent.saveConnection({ id: a, name: "Work", baseUrl: openai.baseUrl, model: "gpt-2" });
+    expect(has(a)).toBe(true);
+    agent.saveConnection({ id: a, name: "Work", baseUrl: "https://api.deepseek.com/v1", model: "gpt-2" });
+    expect(has(a)).toBe(false);
+    agent.saveConnection({ id: b, name: "Private", baseUrl: openai.baseUrl, model: "gpt", apiKey: "" });
+    expect(has(b)).toBe(false);
+  });
+});

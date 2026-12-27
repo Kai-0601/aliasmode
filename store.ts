@@ -202,6 +202,12 @@ export class ProfileStore {
         previous TEXT,
         rotating INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS proxy_sources (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        buy_url TEXT NOT NULL DEFAULT '',
+        import_url TEXT NOT NULL DEFAULT ''
+      );
       CREATE TABLE IF NOT EXISTS proxy_links (
         proxy_id TEXT PRIMARY KEY,
         url TEXT NOT NULL,
@@ -1086,6 +1092,21 @@ export class ProfileStore {
   setProxyLink(id: string, url: string, owner = ""): void {
     if (url) this.db.query(`INSERT OR REPLACE INTO proxy_links (proxy_id, url, owner) VALUES (?,?,?)`).run(id, url, owner);
     else this.db.query(`DELETE FROM proxy_links WHERE proxy_id = ?`).run(id);
+  }
+
+  /** The places where the user buys proxies. `importUrl` can hold a token: treat it like a password. */
+  listProxySources(): Array<{ id: string; name: string; buyUrl: string; importUrl: string }> {
+    return this.db.query<{ id: string; name: string; buyUrl: string; importUrl: string }, []>(`SELECT id, name, buy_url AS buyUrl, import_url AS importUrl FROM proxy_sources ORDER BY rowid`).all();
+  }
+
+  saveProxySource(source: { id: string; name: string; buyUrl: string; importUrl: string }): void {
+    this.db.query(`INSERT INTO proxy_sources (id, name, buy_url, import_url) VALUES (?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, buy_url = excluded.buy_url, import_url = excluded.import_url`)
+      .run(source.id, source.name, source.buyUrl, source.importUrl);
+  }
+
+  deleteProxySource(id: string): void {
+    this.db.query(`DELETE FROM proxy_sources WHERE id = ?`).run(id);
   }
 
   listProxyLinkIds(owner?: string): string[] {

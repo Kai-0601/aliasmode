@@ -36,6 +36,7 @@ import type { ChromiumRuntime, FingerprintVerdict, Profile, CookieRecord, ProxyS
 import { checkProxy as runProxyCheck, type ProxyCheckResult } from "./proxy-check.ts";
 import { handleProxyToolsRequest } from "./proxy-tools.ts";
 import { handleProxyMarkRequest } from "./proxy-marks.ts";
+import { handleProxySourceRequest } from "./proxy-sources.ts";
 import { proxyHealth, proxyId } from "./proxy-pool.ts";
 import { ipCheckAfterOpen, openIpCheck, type IpCheckOpener, type OpenedTabs } from "./ip-check.ts";
 import { handleTrashRequest } from "./trash.ts";
@@ -826,7 +827,7 @@ export async function handleUiRequest(
     }
     try {
       if (pathname === "/ui/api/agent" && req.method === "GET") {
-        return noStoreJson({ ok: true, settings: agent.settingsView(), conversations: agent.list() });
+        return noStoreJson({ ok: true, ...agent.modelState(), conversations: agent.list() });
       }
       if (pathname === "/ui/api/agent/usage" && req.method === "GET") {
         const cloud = options.cloudBrowser ? options.cloudConnection?.client : undefined;
@@ -841,6 +842,14 @@ export async function handleUiRequest(
       }
       if (pathname === "/ui/api/agent/settings" && req.method === "POST") {
         return noStoreJson({ ok: true, settings: agent.saveSettings(await req.json()) });
+      }
+      if (pathname === "/ui/api/agent/connections" && req.method === "POST") {
+        return noStoreJson({ ok: true, ...agent.saveConnection(await req.json()) });
+      }
+      const connectionMatch = pathname.match(/^\/ui\/api\/agent\/connections\/([^/]+?)(\/activate)?$/);
+      if (connectionMatch && req.method === (connectionMatch[2] ? "POST" : "DELETE")) {
+        const id = decodeURIComponent(connectionMatch[1]!);
+        return noStoreJson({ ok: true, ...(connectionMatch[2] ? agent.activateConnection(id) : agent.deleteConnection(id)) });
       }
       if (pathname === "/ui/api/agent/secrets" && req.method === "GET") {
         return noStoreJson({ ok: true, secrets: agent.listSecrets() });
@@ -1726,6 +1735,8 @@ export async function handleUiRequest(
     if (rejected) return rejected;
     const marked = await handleProxyMarkRequest(req, store, options.cloudBrowser ? options.cloudConnection?.accountId() : undefined);
     if (marked) return marked;
+    const sourced = await handleProxySourceRequest(req, store);
+    if (sourced) return sourced;
     if (options.cloudBrowser && !options.cloudConnection) return noStoreJson({ ok: false, error: "Cloud connection is unavailable" }, 503);
     return handleProxyToolsRequest(req, store, launcher, options);
   }
