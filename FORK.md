@@ -31,4 +31,14 @@ bun install --frozen-lockfile
 
 ## 自訂功能清單
 
-（尚無）
+| 功能 | 自訂檔案 | 上游檔案的接線 |
+|---|---|---|
+| 日、韓、法、德、西語 | `web/locales/{ja-JP,ko-KR,fr-FR,de-DE,es-ES}.json`、`web/locales-custom.test.ts` | `web/locales/registry.ts`（`bun run i18n:locales` 產生） |
+| 多組 AI 連線與切換 | 無 | `agent-runner.ts`、`ui.ts`、`web/agent.tsx`、`web/agent.css`、`web/api.ts` |
+| 助理版面可拖曳寬度 | `web/resize-handle.tsx` | `web/agent.tsx`、`web/agent.css` |
+| 設定檔批量設定 | `web/bulk-edit.tsx` | `web/app.tsx`、`web/styles.css` |
+| 我的代理來源、把代理分配給設定檔 | `proxy-sources.ts`、`web/proxy-sources.tsx` | `ui.ts`、`store.ts`、`proxy-marks.ts`、`proxy-tools.ts`、`proxy-tools-types.ts`、`web/proxies.tsx`、`web/proxies.css`、`web/app.tsx` |
+
+- 新介面文字另寫進 `zh-TW`、`zh-CN`、`ru-RU` 語言檔；合併衝突時保留上游的鍵，再補回自訂的鍵。
+- 合併上游後，上游新增的文字在上面五種語言會先顯示英文。執行 `bun test ./web/locales-custom.test.ts` 會列出缺少的鍵。
+- AI 連線的設定檔格式與上游不同。換回官方版本時，需要重新設定自己的 AI。

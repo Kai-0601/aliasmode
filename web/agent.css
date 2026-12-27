@@ -413,7 +413,7 @@ button.agent-source.on, button.agent-source.on:hover:not(:disabled) { background
 .app:has(.statusbar) .agent-launcher .icon { width: 15px; height: 15px; }
 .app:has(.statusbar) .agent-launcher-label { display: inline; }
 .app:has(.statusbar) .agent-launcher::after { display: none; }
-.app:has(.agent-launcher) .statusbar { padding-right: 108px; }
+.app:has(.agent-launcher) .statusbar { padding-right: 144px; }
 .agent-launcher::after {
   content: attr(data-tip); position: absolute; right: calc(100% + 10px); top: 50%; transform: translate(4px, -50%);
   padding: 4px 8px; border-radius: var(--r-sm); background: var(--ink); color: var(--surface);

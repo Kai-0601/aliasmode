@@ -195,7 +195,7 @@
   "{filtered} of {total}": "{filtered} de {total}",
   "All {scope} selected": "Todo seleccionado: {scope}",
   "Select all {scope}": "Seleccionar todo: {scope}",
-  "{size} / page": "{size} / página",
+  "{size} / page": "{size} / pág.",
   "{count} selected": "{count} seleccionados",
   "This replaces your selection, excluding {count} outside this view.": "Esto reemplaza tu selección y excluye {count} fuera de esta vista.",
   "Delete selected profiles": "Eliminar los perfiles seleccionados",
