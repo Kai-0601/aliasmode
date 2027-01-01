@@ -1652,5 +1652,17 @@
   "Import link": "Lien d’import",
   "(optional)": "(facultatif)",
   "Saved. Enter a new link to replace it.": "Enregistré. Saisissez un nouveau lien pour le remplacer.",
-  "The download or API link from your provider that returns your proxies as text, one per line. It stays on this computer.": "Le lien de téléchargement ou d’API de votre fournisseur, qui renvoie vos proxys en texte, un par ligne. Il reste sur cet ordinateur."
+  "The download or API link from your provider that returns your proxies as text, one per line. It stays on this computer.": "Le lien de téléchargement ou d’API de votre fournisseur, qui renvoie vos proxys en texte, un par ligne. Il reste sur cet ordinateur.",
+  "{name} has no proxy": "{name} n’a pas de proxy",
+  "This profile uses your own network, so websites see your real IP. With its own proxy it gets a separate IP, and your accounts are harder to link.": "Ce profil utilise votre propre réseau : les sites voient donc votre véritable IP. Avec son propre proxy, il obtient une IP distincte et vos comptes sont plus difficiles à relier.",
+  "These profiles use your own network, so websites see your real IP. With its own proxy each profile gets a separate IP, and your accounts are harder to link.": "Ces profils utilisent votre propre réseau : les sites voient donc votre véritable IP. Avec son propre proxy, chaque profil obtient une IP distincte et vos comptes sont plus difficiles à relier.",
+  "Don't show again": "Ne plus afficher",
+  "Continue without proxy": "Continuer sans proxy",
+  "Add proxy": "Ajouter un proxy",
+  "Buy proxy": "Acheter un proxy",
+  "Remind me before a profile without a proxy opens": "Me prévenir avant l’ouverture d’un profil sans proxy",
+  "Move to AliasMode Chromium": "Passer à AliasMode Chromium",
+  "Move to AliasMode Chromium ({count})": "Passer à AliasMode Chromium ({count})",
+  "Moved to AliasMode Chromium: {count}": "Passés à AliasMode Chromium : {count}",
+  "Move {count} profile(s) to the newer AliasMode Chromium? Each gets a new copy with its proxy, cookies, logins and extensions, and the old profile goes to Trash, where you can restore it. The old browser can open for a moment to save its latest logins. History, bookmarks and saved passwords of the old browser are not copied. A website may ask you to verify the new device.": "Passer {count} profil(s) à AliasMode Chromium, plus récent ? Chacun reçoit une nouvelle copie avec son proxy, ses cookies, ses connexions et ses extensions, et l’ancien profil va dans la corbeille, d’où vous pouvez le restaurer. L’ancien navigateur peut s’ouvrir un instant pour enregistrer les dernières connexions. L’historique, les favoris et les mots de passe enregistrés de l’ancien navigateur ne sont pas copiés. Un site peut vous demander de vérifier le nouvel appareil."
 }

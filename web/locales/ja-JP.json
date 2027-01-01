@@ -1652,5 +1652,17 @@
   "Import link": "インポートリンク",
   "(optional)": "（任意）",
   "Saved. Enter a new link to replace it.": "保存済みです。置き換えるには新しいリンクを入力してください。",
-  "The download or API link from your provider that returns your proxies as text, one per line. It stays on this computer.": "業者が提供する、プロキシを 1 行に 1 件ずつテキストで返すダウンロードまたは API のリンクです。このコンピューターにのみ保存されます。"
+  "The download or API link from your provider that returns your proxies as text, one per line. It stays on this computer.": "業者が提供する、プロキシを 1 行に 1 件ずつテキストで返すダウンロードまたは API のリンクです。このコンピューターにのみ保存されます。",
+  "{name} has no proxy": "{name} にはプロキシがありません",
+  "This profile uses your own network, so websites see your real IP. With its own proxy it gets a separate IP, and your accounts are harder to link.": "このプロファイルは自分のネットワークを使うため、サイトに実際の IP が見えます。専用のプロキシを設定すると別の IP になり、アカウント同士が関連付けられにくくなります。",
+  "These profiles use your own network, so websites see your real IP. With its own proxy each profile gets a separate IP, and your accounts are harder to link.": "これらのプロファイルは自分のネットワークを使うため、サイトに実際の IP が見えます。それぞれに専用のプロキシを設定すると別々の IP になり、アカウント同士が関連付けられにくくなります。",
+  "Don't show again": "今後表示しない",
+  "Continue without proxy": "プロキシなしで続ける",
+  "Add proxy": "プロキシを追加",
+  "Buy proxy": "プロキシを購入",
+  "Remind me before a profile without a proxy opens": "プロキシのないプロファイルを開く前に知らせる",
+  "Move to AliasMode Chromium": "AliasMode Chromium に移行",
+  "Move to AliasMode Chromium ({count})": "AliasMode Chromium に移行（{count}）",
+  "Moved to AliasMode Chromium: {count}": "AliasMode Chromium に移行しました：{count} 件",
+  "Move {count} profile(s) to the newer AliasMode Chromium? Each gets a new copy with its proxy, cookies, logins and extensions, and the old profile goes to Trash, where you can restore it. The old browser can open for a moment to save its latest logins. History, bookmarks and saved passwords of the old browser are not copied. A website may ask you to verify the new device.": "{count} 件のプロファイルを新しい AliasMode Chromium に移行しますか？プロキシ、Cookie、ログイン、拡張機能を引き継いだ新しいコピーがそれぞれ作られ、古いプロファイルはゴミ箱に入ります。ゴミ箱から復元できます。最新のログインを保存するため、古いブラウザーが少しの間開くことがあります。古いブラウザーの履歴、ブックマーク、保存済みパスワードはコピーされません。サイトから新しいデバイスの確認を求められることがあります。"
 }

@@ -16,7 +16,7 @@ git merge upstream/main
 bun install --frozen-lockfile
 ```
 
-合併後執行 `bunx tsc --noEmit` 與受影響的 `bun test ./<檔案>`。本機整套 `bun test` 會卡住，需逐檔執行。
+合併後執行 `bunx tsc --noEmit` 與受影響的 `bun test ./<檔案>`。本機整套 `bun test` 會卡住，需逐檔執行。若環境設有 `NO_PROXY=127.0.0.1`，先移除再測，否則 `proxy-check.test.ts` 會失敗。
 
 `.github/workflows/sync-upstream.yml` 每天把 fork 的 `main` 快轉到上游（fork 預設分支須為 `custom`，排程才會執行）。它不合併到 `custom`。執行失敗時用上面的指令手動同步；公開倉庫 60 天沒有活動，GitHub 會停用排程，需到 Actions 頁重新啟用。
 
